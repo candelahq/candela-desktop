@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:candela_desktop/services/process_manager.dart';
@@ -29,19 +29,25 @@ ManagedProcess _makeProcess({
 
 /// Creates a test Notifier that immediately emits the given processes.
 /// Uses overrideWith so .notifier access works in the widget.
-Widget _wrap(List<ManagedProcess> processes) => ProviderScope(
-  overrides: [
-    processManagerProvider.overrideWith(() {
-      return _TestProcessManagerNotifier(processes);
-    }),
-  ],
-  child: MaterialApp(
-    theme: CandelaTheme.dark,
-    home: const Scaffold(
-      body: SingleChildScrollView(child: LocalServicesCard()),
+Widget _wrap(List<ManagedProcess> processes) {
+  final container = ProviderContainer(
+    overrides: [
+      processManagerProvider.overrideWith(
+        () => _TestProcessManagerNotifier(processes),
+      ),
+    ],
+  );
+  addTearDown(container.dispose);
+  return UncontrolledProviderScope(
+    container: container,
+    child: MaterialApp(
+      theme: CandelaTheme.dark,
+      home: const Scaffold(
+        body: SingleChildScrollView(child: LocalServicesCard()),
+      ),
     ),
-  ),
-);
+  );
+}
 
 /// A test-only notifier that seeds itself with the given processes.
 class _TestProcessManagerNotifier extends ProcessManagerNotifier {

@@ -247,15 +247,18 @@ void main() {
       expect(result!.error, TelemetryErrorKind.unreachable);
     });
 
-    test('returns empty result when response body is empty spans list', () async {
-      final client = _mockClient(jsonEncode({'spans': []}));
-      final svc = _localSvc(client);
-      final result = await svc.fetch(TokenTimeRange.d7);
-      // Connected successfully but no spans — TelemetryResult.empty(), not null.
-      expect(result, isNotNull);
-      expect(result!.hasData, isFalse);
-      expect(result.error, isNull);
-    });
+    test(
+      'returns empty result when response body is empty spans list',
+      () async {
+        final client = _mockClient(jsonEncode({'spans': []}));
+        final svc = _localSvc(client);
+        final result = await svc.fetch(TokenTimeRange.d7);
+        // Connected successfully but no spans — TelemetryResult.empty(), not null.
+        expect(result, isNotNull);
+        expect(result!.hasData, isFalse);
+        expect(result.error, isNull);
+      },
+    );
 
     test('aggregates a single span correctly', () async {
       final ts = DateTime.now().toIso8601String();

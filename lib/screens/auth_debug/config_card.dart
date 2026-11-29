@@ -1,5 +1,7 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+
+import 'package:material_ui/material_ui.dart';
+
 import '../../theme/colors.dart';
 import '../../models/candela_config.dart';
 import '../../services/config_service.dart';
@@ -326,9 +328,8 @@ class ConfigCard extends StatelessWidget {
               final error = await UrlValidator.validateWithDnsCheck(url);
               if (error != null) {
                 if (ctx.mounted) {
-                  ScaffoldMessenger.of(
-                    ctx,
-                  ).showSnackBar(SnackBar(content: Text(error)));
+                  ScaffoldMessenger.of(ctx)
+                      .showSnackBar(SnackBar(content: Text(error)));
                 }
                 return;
               }
@@ -631,8 +632,7 @@ class ConfigCard extends StatelessWidget {
                                       '${i + 1}',
                                       style: const TextStyle(
                                         fontSize: 13,
-                                        fontFamily:
-                                            'JetBrains Mono, SF Mono, monospace',
+                                        fontFamily: 'JetBrains Mono, SF Mono, monospace',
                                         color: Color(0xFF3D4551),
                                         height: 1.5,
                                       ),
@@ -663,8 +663,7 @@ class ConfigCard extends StatelessWidget {
                                 decoration: InputDecoration(
                                   border: InputBorder.none,
                                   contentPadding: const EdgeInsets.all(12),
-                                  hintText:
-                                      '# Candela config\nport: 8181\nproviders:\n  - name: ollama\n    base_url: http://localhost:11434',
+                                  hintText: '# Candela config\nport: 8181\nproviders:\n  - name: ollama\n    base_url: http://localhost:11434',
                                   hintStyle: TextStyle(
                                     fontFamily:
                                         'JetBrains Mono, SF Mono, monospace',
@@ -697,8 +696,7 @@ class ConfigCard extends StatelessWidget {
                       const SizedBox(width: 4),
                       Expanded(
                         child: Text(
-                          errorText ??
-                              'Changes are written directly to disk. The app will reload automatically.',
+                          errorText ?? 'Changes are written directly to disk. The app will reload automatically.',
                           style: TextStyle(
                             fontSize: 11,
                             color: errorText != null

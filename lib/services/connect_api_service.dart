@@ -54,17 +54,15 @@ class ConnectApiService {
   final DashboardServiceClient _dashboard;
   final String? _authToken;
 
-  ConnectApiService({required String baseUrl, String? authToken})
-    : _authToken = authToken,
-      _dashboard = DashboardServiceClient(
+  ConnectApiService({required String baseUrl, this._authToken})
+    : _dashboard = DashboardServiceClient(
         createCandelaTransport(baseUrl: baseUrl),
       );
 
   /// Injectable constructor for testing with a custom transport.
   @visibleForTesting
-  ConnectApiService.withTransport(Transport transport, {String? authToken})
-    : _authToken = authToken,
-      _dashboard = DashboardServiceClient(transport);
+  ConnectApiService.withTransport(Transport transport, {this._authToken})
+    : _dashboard = DashboardServiceClient(transport);
 
   Headers? get _headers {
     if (_authToken == null) return null;

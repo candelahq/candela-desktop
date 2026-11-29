@@ -1,4 +1,5 @@
 import 'dart:ui';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:candela_desktop/services/adc_service.dart';
 import 'package:candela_desktop/services/candela_auth_service.dart';
@@ -33,9 +34,8 @@ void main() {
     });
 
     test('copyWith can clear error', () {
-      final state = const DashboardState(
-        errorMessage: 'fail',
-      ).copyWith(clearError: true);
+      final state = const DashboardState(errorMessage: 'fail')
+          .copyWith(clearError: true);
       expect(state.errorMessage, isNull);
     });
 
@@ -88,9 +88,8 @@ void main() {
     });
 
     test('range changes via copyWith', () {
-      final state = const DashboardState(
-        range: TokenTimeRange.d7,
-      ).copyWith(range: TokenTimeRange.h24);
+      final state = const DashboardState(range: TokenTimeRange.d7)
+          .copyWith(range: TokenTimeRange.h24);
       expect(state.range, TokenTimeRange.h24);
     });
 
@@ -100,9 +99,8 @@ void main() {
     });
 
     test('copyWith preserves userScope when not specified', () {
-      final state = const DashboardState(
-        userScope: UserScope.global,
-      ).copyWith(loading: true);
+      final state = const DashboardState(userScope: UserScope.global)
+          .copyWith(loading: true);
       expect(state.userScope, UserScope.global);
     });
 
@@ -114,9 +112,8 @@ void main() {
     });
 
     test('copyWith can switch scope from PERSONAL to GLOBAL', () {
-      final state = const DashboardState(
-        userScope: UserScope.personal,
-      ).copyWith(userScope: UserScope.global);
+      final state = const DashboardState(userScope: UserScope.personal)
+          .copyWith(userScope: UserScope.global);
       expect(state.userScope, UserScope.global);
     });
   });

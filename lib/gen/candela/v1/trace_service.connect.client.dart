@@ -4,6 +4,7 @@
 //
 
 import "package:connectrpc/connect.dart" as connect;
+
 import "trace_service.pb.dart" as candelav1trace_service;
 import "trace_service.connect.spec.dart" as specs;
 

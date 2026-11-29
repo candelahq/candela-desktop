@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../gen/candela/types/model_catalog.pb.dart';
@@ -498,9 +498,8 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                       vertical: 3,
                     ),
                     decoration: BoxDecoration(
-                      color: _colorForProvider(
-                        model.provider,
-                      ).withValues(alpha: 0.15),
+                      color: _colorForProvider(model.provider)
+                          .withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
@@ -527,9 +526,8 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: _categoryColor(
-                              model.category,
-                            ).withValues(alpha: 0.15),
+                            color: _categoryColor(model.category)
+                                .withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(

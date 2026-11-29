@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:ui';
+
 import 'package:flutter/foundation.dart';
+
 import '../models/budget_info.dart';
 import '../models/candela_config.dart';
 import '../models/span_stats.dart';
@@ -109,11 +111,10 @@ class DashboardController {
   }
 
   DashboardController({
-    TelemetryService? telemetry,
+    this._telemetry,
     CandelaAuthService? candelaAuth,
     this.cacheTtl = const Duration(seconds: 50),
-  }) : _telemetry = telemetry,
-       _candelaAuth = candelaAuth ?? CandelaAuthService();
+  }) : _candelaAuth = candelaAuth ?? CandelaAuthService();
 
   // ── Configuration ─────────────────────────────────────────────────────────
 

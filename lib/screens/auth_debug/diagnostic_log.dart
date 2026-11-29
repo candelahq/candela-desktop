@@ -1,6 +1,8 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+
 import '../../theme/colors.dart';
 import '../../models/diagnostic_entry.dart';
 import '../../services/diagnostic_runner.dart';

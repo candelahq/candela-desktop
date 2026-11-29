@@ -4,6 +4,7 @@
 //
 
 import "package:connectrpc/connect.dart" as connect;
+
 import "annotation_service.pb.dart" as candelav1annotation_service;
 
 /// AnnotationService provides APIs for post-hoc trace enrichment.

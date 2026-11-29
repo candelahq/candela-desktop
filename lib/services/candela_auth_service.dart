@@ -5,6 +5,7 @@ import 'package:path/path.dart' as path;
 
 import '../utils/platform_paths.dart' as platform_paths;
 import '../utils/process_runner.dart';
+
 import 'dart:io';
 
 import '../models/identity_state.dart';

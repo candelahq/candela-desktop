@@ -4,6 +4,7 @@
 //
 
 import "package:connectrpc/connect.dart" as connect;
+
 import "trace_service.pb.dart" as candelav1trace_service;
 
 /// TraceService provides APIs for querying and retrieving traces.

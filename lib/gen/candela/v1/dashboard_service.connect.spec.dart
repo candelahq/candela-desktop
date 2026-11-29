@@ -4,6 +4,7 @@
 //
 
 import "package:connectrpc/connect.dart" as connect;
+
 import "dashboard_service.pb.dart" as candelav1dashboard_service;
 
 /// DashboardService provides aggregated metrics and usage data.

@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+
 import '../theme/colors.dart';
 
 /// Banner shown when the Candela CLI needs to be installed or upgraded.

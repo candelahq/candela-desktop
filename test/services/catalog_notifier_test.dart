@@ -54,16 +54,14 @@ void main() {
     });
 
     test('copyWith can clear error', () {
-      final state = const CatalogState(
-        error: 'fail',
-      ).copyWith(clearError: true);
+      final state = const CatalogState(error: 'fail')
+          .copyWith(clearError: true);
       expect(state.error, isNull);
     });
 
     test('copyWith clearError takes precedence over error', () {
-      final state = const CatalogState(
-        error: 'old',
-      ).copyWith(error: 'new', clearError: true);
+      final state = const CatalogState(error: 'old')
+          .copyWith(error: 'new', clearError: true);
       expect(state.error, isNull);
     });
   });

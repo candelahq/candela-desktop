@@ -4,6 +4,7 @@
 //
 
 import "package:connectrpc/connect.dart" as connect;
+
 import "model_catalog_service.pb.dart" as candelav1model_catalog_service;
 import "model_catalog_service.connect.spec.dart" as specs;
 

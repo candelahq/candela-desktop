@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:http/http.dart' as http;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+
 import '../utils/platform_paths.dart' as platform_paths;
 import '../utils/process_runner.dart';
 
@@ -129,7 +131,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   /// Public accessor for the current state.
   /// Use this in non-widget code (e.g. TrayService) instead of the
   /// protected [state] getter.
-  ProcessManagerState get currentState => state;
+  ProcessManagerState readState() => state;
 
   /// Override the process runner for testing.
   // ignore: use_setters_to_change_properties

@@ -54,7 +54,7 @@ final class ProcessManagerNotifierProvider
 }
 
 String _$processManagerNotifierHash() =>
-    r'8961c59c3e781c31ab74122e56b81688df6e050e';
+    r'af27a9fb3d1e446838806fc12601a994d3f3fd23';
 
 /// Manages local processes: configured runtime backend + Candela Proxy.
 ///
@@ -65,7 +65,7 @@ abstract class _$ProcessManagerNotifier extends $Notifier<ProcessManagerState> {
   ProcessManagerState build();
   @$mustCallSuper
   @override
-  void runBuild() {
+  WhenComplete runBuild() {
     final ref = this.ref as $Ref<ProcessManagerState, ProcessManagerState>;
     final element =
         ref.element
@@ -75,6 +75,6 @@ abstract class _$ProcessManagerNotifier extends $Notifier<ProcessManagerState> {
               Object?,
               Object?
             >;
-    element.handleCreate(ref, build);
+    return element.handleCreate(ref, build);
   }
 }

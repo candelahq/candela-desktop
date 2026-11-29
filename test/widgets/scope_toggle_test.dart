@@ -1,6 +1,6 @@
 import 'package:candela_desktop/models/user_scope.dart';
 import 'package:candela_desktop/widgets/scope_toggle.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

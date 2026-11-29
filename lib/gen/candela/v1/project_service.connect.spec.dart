@@ -4,6 +4,7 @@
 //
 
 import "package:connectrpc/connect.dart" as connect;
+
 import "project_service.pb.dart" as candelav1project_service;
 
 /// ProjectService manages projects and API keys.

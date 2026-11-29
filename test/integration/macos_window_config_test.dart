@@ -137,14 +137,12 @@ void main() {
       expect(
         match,
         isNotNull,
-        reason:
-            'Could not find applicationShouldTerminateAfterLastWindowClosed method',
+        reason: 'Could not find applicationShouldTerminateAfterLastWindowClosed method',
       );
       expect(
         match!.group(1),
         isNot(contains('return true')),
-        reason:
-            'applicationShouldTerminateAfterLastWindowClosed must NOT return true',
+        reason: 'applicationShouldTerminateAfterLastWindowClosed must NOT return true',
       );
     });
   });

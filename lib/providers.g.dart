@@ -185,7 +185,7 @@ final class DashboardNotifierProvider
   }
 }
 
-String _$dashboardNotifierHash() => r'ac01071e376c4692b3f07741661f93469fca8642';
+String _$dashboardNotifierHash() => r'575dda323d5e202bed235da19e9f687ce592f820';
 
 /// Shared dashboard state — the single source of truth for telemetry data.
 ///
@@ -206,7 +206,7 @@ abstract class _$DashboardNotifier
   dashboard_notifier.DashboardState build();
   @$mustCallSuper
   @override
-  void runBuild() {
+  WhenComplete runBuild() {
     final ref =
         this.ref
             as $Ref<
@@ -224,7 +224,7 @@ abstract class _$DashboardNotifier
               Object?,
               Object?
             >;
-    element.handleCreate(ref, build);
+    return element.handleCreate(ref, build);
   }
 }
 
@@ -303,7 +303,7 @@ abstract class _$CatalogNotifier
   catalog_notifier.CatalogState build();
   @$mustCallSuper
   @override
-  void runBuild() {
+  WhenComplete runBuild() {
     final ref =
         this.ref
             as $Ref<
@@ -321,7 +321,7 @@ abstract class _$CatalogNotifier
               Object?,
               Object?
             >;
-    element.handleCreate(ref, build);
+    return element.handleCreate(ref, build);
   }
 }
 
@@ -370,7 +370,7 @@ final class ProcessManagerSetupProvider
 }
 
 String _$processManagerSetupHash() =>
-    r'cf9ca3908064cb42ce0aa02ececd41a530e9075a';
+    r'a76f0c8f927c78068ccdbdeee01e4694bed43a0e';
 
 /// Homebrew CLI wrapper for install/upgrade operations.
 
@@ -462,4 +462,4 @@ final class TrayServiceProvider
   }
 }
 
-String _$trayServiceHash() => r'f0ed9a9f44a59dc2ed14e488da6523122bf7ac82';
+String _$trayServiceHash() => r'01756b7e0e40a13d184a46ddf129137288206f64';

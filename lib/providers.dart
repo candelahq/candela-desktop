@@ -103,9 +103,6 @@ class DashboardNotifier extends _$DashboardNotifier {
 
   // ── Delegated public API ────────────────────────────────────────────────
 
-  bool get isConfigured => _inner.isConfigured;
-  Duration get cacheTtl => _inner.cacheTtl;
-
   Future<void> configure(CandelaConfig config) => _inner.configure(config);
   Future<void> fetch() => _inner.fetch();
   Future<void> setRange(TokenTimeRange range) => _inner.setRange(range);

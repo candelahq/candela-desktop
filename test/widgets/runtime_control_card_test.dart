@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:candela_desktop/screens/auth_debug/runtime_control_card.dart';
 import 'package:candela_desktop/services/process_manager.dart';

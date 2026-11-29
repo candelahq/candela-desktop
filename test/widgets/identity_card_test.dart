@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:candela_desktop/theme/candela_theme.dart';
 import 'package:candela_desktop/models/identity_state.dart';
 import 'package:candela_desktop/screens/auth_debug/identity_card.dart';

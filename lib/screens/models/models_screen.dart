@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/material.dart';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+
 import '../../gen/candela/types/model_catalog.pb.dart';
 import '../../models/catalog_model_view.dart';
 import '../../models/span_stats.dart';

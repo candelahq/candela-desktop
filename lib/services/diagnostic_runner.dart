@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+
 import 'package:http/http.dart' as http;
+
 import '../models/diagnostic_entry.dart';
 import '../models/provider_status.dart';
 import '../models/candela_config.dart';
@@ -33,13 +35,12 @@ class DiagnosticRunner {
   Completer<DiagnosticSummary>? _runCompleter;
 
   DiagnosticRunner({
-    required ConfigService config,
+    required this._config,
     CandelaAuthService? candelaAuth,
     AdcService? adc,
     ProviderTestService? providers,
     http.Client? client,
-  }) : _config = config,
-       _candelaAuth = candelaAuth ?? CandelaAuthService(client: client),
+  }) : _candelaAuth = candelaAuth ?? CandelaAuthService(client: client),
        _adc = adc ?? AdcService(client: client),
        _providers = providers ?? ProviderTestService(),
        _client = client ?? http.Client();
@@ -278,8 +279,7 @@ class DiagnosticRunner {
       _emit(
         'No GCP project configured',
         DiagnosticStatus.warn,
-        detail:
-            'Set vertex_ai.project in ~/.candela/config.yaml or quota_project_id in ADC',
+        detail: 'Set vertex_ai.project in ~/.candela/config.yaml or quota_project_id in ADC',
       );
       warned++;
     }

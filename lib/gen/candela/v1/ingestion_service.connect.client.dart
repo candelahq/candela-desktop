@@ -4,6 +4,7 @@
 //
 
 import "package:connectrpc/connect.dart" as connect;
+
 import "ingestion_service.pb.dart" as candelav1ingestion_service;
 import "ingestion_service.connect.spec.dart" as specs;
 

@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:path/path.dart' as path;
 import 'package:flutter/services.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
+
 import 'process_manager.dart';
 import 'update_service.dart';
 
@@ -86,7 +88,7 @@ class TrayService with TrayListener {
     final items = <MenuItem>[];
 
     // Process status section.
-    final processes = processManager.currentState.all;
+    final processes = processManager.readState().all;
     for (final p in processes) {
       final stateStr = switch (p.state) {
         ProcessState.running => '● Running :${p.port}',

@@ -18,6 +18,10 @@ analyzer:
     - "**/*.g.dart"
     - "**/*.freezed.dart"
     - "lib/gen/**"
+    - build/**
+    - windows/**
+    - macos/**
+    - linux/**
 
 linter:
   rules:
@@ -54,4 +58,4 @@ linter:
 # riverpod_lint uses the native analysis_server_plugin system
 # (Dart 3.10+). Registered at top level per official docs.
 plugins:
-  riverpod_lint: ^3.1.3
+  riverpod_lint: ^3.1.9

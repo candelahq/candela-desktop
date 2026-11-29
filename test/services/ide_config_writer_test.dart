@@ -227,9 +227,8 @@ void main() {
           'http://localhost:8181',
         );
 
-        final content = File(
-          '${tempDir.path}/.od/media-config.json',
-        ).readAsStringSync();
+        final content = File('${tempDir.path}/.od/media-config.json')
+            .readAsStringSync();
         // Pretty-printed JSON uses newlines and indentation.
         expect(content, contains('\n'));
         expect(content, contains('  '));
@@ -271,9 +270,8 @@ void main() {
 
       test('respects maxDepth limit', () async {
         // depth 0 = scanRoot, depth 1 = level1, depth 2 = level2
-        Directory(
-          '${scanRoot.path}/level1/level2/deep/.od',
-        ).createSync(recursive: true);
+        Directory('${scanRoot.path}/level1/level2/deep/.od')
+            .createSync(recursive: true);
         Directory('${scanRoot.path}/shallow/.od').createSync(recursive: true);
 
         // maxDepth=1: should find shallow (at depth 1) but not deep (at depth 3).
@@ -289,9 +287,8 @@ void main() {
       test('skips hidden directories (except .od)', () async {
         // Hidden dir with .od inside — should NOT be found because the
         // scanner skips dirs starting with '.' (other than .od itself).
-        Directory(
-          '${scanRoot.path}/.hidden/project/.od',
-        ).createSync(recursive: true);
+        Directory('${scanRoot.path}/.hidden/project/.od')
+            .createSync(recursive: true);
         // Regular dir with .od — should be found.
         Directory('${scanRoot.path}/visible/.od').createSync(recursive: true);
 
@@ -305,18 +302,14 @@ void main() {
       });
 
       test('skips node_modules, .git, and other excluded dirs', () async {
-        Directory(
-          '${scanRoot.path}/node_modules/pkg/.od',
-        ).createSync(recursive: true);
-        Directory(
-          '${scanRoot.path}/.git/objects/.od',
-        ).createSync(recursive: true);
-        Directory(
-          '${scanRoot.path}/vendor/dep/.od',
-        ).createSync(recursive: true);
-        Directory(
-          '${scanRoot.path}/realProject/.od',
-        ).createSync(recursive: true);
+        Directory('${scanRoot.path}/node_modules/pkg/.od')
+            .createSync(recursive: true);
+        Directory('${scanRoot.path}/.git/objects/.od')
+            .createSync(recursive: true);
+        Directory('${scanRoot.path}/vendor/dep/.od')
+            .createSync(recursive: true);
+        Directory('${scanRoot.path}/realProject/.od')
+            .createSync(recursive: true);
 
         final results = await writer.findOpenDesignProjects(
           maxDepth: 3,

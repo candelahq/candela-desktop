@@ -4,6 +4,7 @@
 //
 
 import "package:connectrpc/connect.dart" as connect;
+
 import "user_service.pb.dart" as candelav1user_service;
 
 /// UserService manages users, budgets, and grants.

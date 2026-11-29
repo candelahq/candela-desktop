@@ -1,5 +1,7 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+
+import 'package:material_ui/material_ui.dart';
+
 import '../../theme/colors.dart';
 import '../../models/identity_state.dart';
 import '../../services/candela_auth_service.dart';
@@ -248,9 +250,8 @@ class _IdentityCardState extends State<IdentityCard> {
     _adcProcess = null;
     if (!mounted) return;
     setState(() {});
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('ADC login cancelled')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('ADC login cancelled')));
   }
 
   Widget _credentialOverrideBanner(CredentialOverride override) {

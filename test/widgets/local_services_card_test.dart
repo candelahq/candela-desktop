@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:candela_desktop/services/process_manager.dart';
@@ -31,6 +31,8 @@ ManagedProcess _makeProcess({
 /// Uses overrideWith so .notifier access works in the widget.
 Widget _wrap(List<ManagedProcess> processes) => ProviderScope(
   overrides: [
+    // Root-level override for isolated widget testing; not a scoped provider.
+    // ignore: scoped_providers_should_specify_dependencies
     processManagerProvider.overrideWith(() {
       return _TestProcessManagerNotifier(processes);
     }),

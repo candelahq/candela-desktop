@@ -229,9 +229,9 @@ class GCloudService {
     if (parts.length >= 2) {
       try {
         final normalized = base64Url.normalize(parts[1]);
-        final payload =
-            json.decode(utf8.decode(base64Url.decode(normalized)))
-                as Map<String, dynamic>;
+        final payload = json.decode(
+          utf8.decode(base64Url.decode(normalized)),
+        ) as Map<String, dynamic>;
         final exp = payload['exp'] as int?;
         // CRITICAL-3: validate email before storing — cap length and ensure
         // it is a plain string (guards against crafted/poisoned token caches).

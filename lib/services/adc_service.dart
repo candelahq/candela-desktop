@@ -102,11 +102,9 @@ class AdcService {
     try {
       final parts = idToken.split('.');
       if (parts.length < 2) return null;
-      final payload =
-          json.decode(
-                utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
-              )
-              as Map<String, dynamic>;
+      final payload = json.decode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      ) as Map<String, dynamic>;
       final email = payload['email'];
       return email is String && email.length <= 254 ? email : null;
     } catch (_) {

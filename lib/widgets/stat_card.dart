@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+
 import '../theme/colors.dart';
 
 /// A compact summary card showing a label, large value, and subtitle.

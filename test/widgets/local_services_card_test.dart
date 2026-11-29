@@ -29,21 +29,25 @@ ManagedProcess _makeProcess({
 
 /// Creates a test Notifier that immediately emits the given processes.
 /// Uses overrideWith so .notifier access works in the widget.
-Widget _wrap(List<ManagedProcess> processes) => ProviderScope(
-  overrides: [
-    // Root-level override for isolated widget testing; not a scoped provider.
-    // ignore: scoped_providers_should_specify_dependencies
-    processManagerProvider.overrideWith(() {
-      return _TestProcessManagerNotifier(processes);
-    }),
-  ],
-  child: MaterialApp(
-    theme: CandelaTheme.dark,
-    home: const Scaffold(
-      body: SingleChildScrollView(child: LocalServicesCard()),
+Widget _wrap(List<ManagedProcess> processes) {
+  final container = ProviderContainer(
+    overrides: [
+      processManagerProvider.overrideWith(
+        () => _TestProcessManagerNotifier(processes),
+      ),
+    ],
+  );
+  addTearDown(container.dispose);
+  return UncontrolledProviderScope(
+    container: container,
+    child: MaterialApp(
+      theme: CandelaTheme.dark,
+      home: const Scaffold(
+        body: SingleChildScrollView(child: LocalServicesCard()),
+      ),
     ),
-  ),
-);
+  );
+}
 
 /// A test-only notifier that seeds itself with the given processes.
 class _TestProcessManagerNotifier extends ProcessManagerNotifier {

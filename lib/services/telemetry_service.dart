@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:connectrpc/connect.dart' show ConnectException, Code;
 import 'package:flutter/foundation.dart';
@@ -54,6 +55,10 @@ class TelemetryService {
   final ConnectApiService Function(String baseUrl, String? authToken)
   _connectApiFactory;
 
+  /// Cached ConnectRPC client so HTTP keep-alive connections are reused across
+  /// polling cycles instead of leaking a fresh [io.HttpClient] per fetch.
+  ConnectApiService? _cachedConnectApi;
+
   // Security / resource limits.
   static const _maxBodyBytes = 5 * 1024 * 1024; // C5/H1: 5 MB response cap
   static const _localTimeout = Duration(seconds: 5);
@@ -78,9 +83,13 @@ class TelemetryService {
 
   bool get isTeamMode => remoteUrl != null;
 
-  /// Release the underlying HTTP connection pool.
-  /// Call when the service is no longer needed (e.g., in dispose()).
-  void dispose() => _client.close();
+  /// Release the underlying HTTP connection pool and any cached ConnectRPC
+  /// transport. Call when the service is no longer needed (e.g., in dispose()).
+  void dispose() {
+    _cachedConnectApi?.dispose();
+    _cachedConnectApi = null;
+    _client.close();
+  }
 
   /// Validate that [url] has a safe scheme and non-empty host (C2: SSRF guard).
   static bool isSafeUrl(String url) {
@@ -194,10 +203,10 @@ class TelemetryService {
         return (<SpanRecord>[], TelemetryErrorKind.unreachable);
       }
 
-      final body = jsonDecode(resp.body) as Map<String, dynamic>;
-      final spans = (body['spans'] as List<dynamic>? ?? [])
-          .map((e) => SpanRecord.fromJson(e as Map<String, dynamic>))
-          .toList();
+      final body = resp.body;
+      final spans = body.length > 8192
+          ? await Isolate.run(() => _parseLocalSpansJson(body))
+          : _parseLocalSpansJson(body);
       return (spans, null);
     } catch (_) {
       return (<SpanRecord>[], TelemetryErrorKind.unreachable);
@@ -224,7 +233,7 @@ class TelemetryService {
     final base = remoteUrl!.replaceAll(RegExp(r'/$'), '');
     final start = range.startFrom(now);
 
-    final api = _connectApiFactory(base, authToken);
+    final api = _cachedConnectApi ??= _connectApiFactory(base, authToken);
 
     try {
       // ── Consolidated path: single RPC (GetDashboardData) ─────────────────
@@ -595,4 +604,13 @@ class TelemetryResult {
        error = null;
 
   bool get hasData => summary != null;
+}
+
+/// Top-level JSON parser for `/_local/api/traces` so large payloads can run
+/// in [Isolate.run] without capturing instance state.
+List<SpanRecord> _parseLocalSpansJson(String rawBody) {
+  final body = jsonDecode(rawBody) as Map<String, dynamic>;
+  return (body['spans'] as List<dynamic>? ?? [])
+      .map((e) => SpanRecord.fromJson(e as Map<String, dynamic>))
+      .toList();
 }

@@ -203,11 +203,14 @@ class _AppShellState extends ConsumerState<AppShell>
     super.dispose();
   }
 
-  /// Forward app lifecycle changes to the shared DashboardNotifier so it can
-  /// pause polling when backgrounded and resume with an immediate fetch.
+  /// Forward app lifecycle changes to the shared DashboardNotifier and
+  /// ProcessManagerNotifier so polling pauses when backgrounded and resumes
+  /// with an immediate refresh.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = state == AppLifecycleState.resumed;
     ref.read(dashboardProvider.notifier).onAppLifecycleChanged(state);
+    ref.read(processManagerProvider.notifier).setAppVisible(visible);
   }
 
   /// Close button → minimize to tray instead of quitting.
@@ -235,12 +238,22 @@ class _AppShellState extends ConsumerState<AppShell>
       await Future.delayed(const Duration(milliseconds: 500));
     }
     await windowManager.hide();
+    if (!mounted) return;
+    ref.read(processManagerProvider.notifier).setAppVisible(false);
+    ref
+        .read(dashboardProvider.notifier)
+        .onAppLifecycleChanged(AppLifecycleState.hidden);
     // App keeps running in tray.
   }
 
   void _showWindow() async {
     await windowManager.show();
     await windowManager.focus();
+    if (!mounted) return;
+    ref.read(processManagerProvider.notifier).setAppVisible(true);
+    ref
+        .read(dashboardProvider.notifier)
+        .onAppLifecycleChanged(AppLifecycleState.resumed);
   }
 
   List<Widget> get _pages => [

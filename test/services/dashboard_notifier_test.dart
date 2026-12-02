@@ -1,6 +1,8 @@
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:candela_desktop/services/adc_service.dart';
 import 'package:candela_desktop/services/candela_auth_service.dart';
 import 'package:candela_desktop/services/dashboard_notifier.dart';
@@ -1004,6 +1006,75 @@ void main() {
       final notifier = DashboardController();
       expect(notifier.buildFilteredSummary(null), isNull);
       notifier.dispose();
+    });
+  });
+
+  group('DashboardController — cold-start retry', () {
+    test('retries up to maxColdStartRetries times on unreachable', () async {
+      var attempts = 0;
+      final telemetry = TelemetryService(
+        port: 8181,
+        httpClient: MockClient((_) async {
+          attempts++;
+          return http.Response('Service unavailable', 503);
+        }),
+      );
+      final notifier = DashboardController(
+        telemetry: telemetry,
+        retryDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(notifier.dispose);
+
+      await notifier.fetch();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+
+      expect(attempts, 1 + DashboardController.maxColdStartRetries);
+    });
+
+    test('stops retrying once a fetch succeeds', () async {
+      var attempts = 0;
+      final telemetry = TelemetryService(
+        port: 8181,
+        httpClient: MockClient((_) async {
+          attempts++;
+          if (attempts < 3) {
+            return http.Response('Booting', 503);
+          }
+          return http.Response('{"spans":[]}', 200);
+        }),
+      );
+      final notifier = DashboardController(
+        telemetry: telemetry,
+        retryDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(notifier.dispose);
+
+      await notifier.fetch();
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+
+      expect(attempts, 3);
+      expect(notifier.state.error, isNull);
+    });
+
+    test('dispose cancels pending cold-start retry', () async {
+      var attempts = 0;
+      final telemetry = TelemetryService(
+        port: 8181,
+        httpClient: MockClient((_) async {
+          attempts++;
+          return http.Response('Booting', 503);
+        }),
+      );
+      final notifier = DashboardController(
+        telemetry: telemetry,
+        retryDelay: const Duration(milliseconds: 30),
+      );
+
+      await notifier.fetch();
+      notifier.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(attempts, 1);
     });
   });
 }

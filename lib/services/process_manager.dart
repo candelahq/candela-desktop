@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -116,7 +117,9 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   ProcessRunner _runner = const SystemProcessRunner();
   final Map<String, Process> _handles = {};
   final Map<String, Timer> _healthTimers = {};
-  final http.Client _client = http.Client();
+  http.Client _client = http.Client();
+  bool _appVisible = true;
+  Duration _healthPollInterval = const Duration(seconds: 10);
 
   /// Internal mutable ring buffers for log accumulation.
   /// Snapshot into immutable lists when emitting state.
@@ -137,6 +140,38 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   // ignore: use_setters_to_change_properties
   void setRunner(ProcessRunner runner) {
     _runner = runner;
+  }
+
+  /// Override the HTTP client used for health checks in tests.
+  @visibleForTesting
+  void setHttpClient(http.Client client) {
+    _client.close();
+    _client = client;
+  }
+
+  /// Override the health-polling interval in tests.
+  @visibleForTesting
+  void setHealthPollInterval(Duration interval) {
+    _healthPollInterval = interval;
+  }
+
+  /// Pause periodic health probes when the app is hidden/minimized to tray,
+  /// and trigger an immediate refresh when returning to the foreground.
+  void setAppVisible(bool visible) {
+    final wasVisible = _appVisible;
+    _appVisible = visible;
+    if (visible && !wasVisible) {
+      unawaited(refreshHealthChecks());
+    }
+  }
+
+  /// Run one health-check pass for every process currently running or in error.
+  Future<void> refreshHealthChecks() async {
+    await Future.wait([
+      for (final p in state.processes)
+        if (p.state == ProcessState.running || p.state == ProcessState.error)
+          _checkHealthOnce(p.name),
+    ]);
   }
 
   /// Configure which processes to manage based on the providers list.
@@ -603,51 +638,60 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
     }
   }
 
+  /// Resolve the health-check URL for [name]. Exposed for testing.
+  @visibleForTesting
+  String? healthUrlFor(String name) => _healthUrl(name);
+
   String? _healthUrl(String name) {
     final port = state.get(name)?.port;
     return switch (name) {
       'ollama' => 'http://localhost:${port ?? "11434"}/api/tags',
-      'proxy' => 'http://localhost:${port ?? "8181"}/v1/models',
+      // Probe the local traces endpoint rather than /v1/models, which returns
+      // 404 on a working proxy that has no local models configured.
+      'proxy' => 'http://localhost:${port ?? "8181"}/_local/api/traces?limit=1',
       'vllm' => 'http://localhost:${port ?? "8000"}/health',
       'lmstudio' => 'http://localhost:${port ?? "1234"}/v1/models',
       _ => null,
     };
   }
 
+  Future<void> _checkHealthOnce(String name) async {
+    final p = state.get(name);
+    if (p == null) return;
+    // Only poll processes that are running or in recoverable error.
+    if (p.state != ProcessState.running && p.state != ProcessState.error) {
+      return;
+    }
+
+    final healthy = await _isHealthy(name);
+
+    // Re-fetch state after the async gap — the snapshot `p` is stale.
+    final current = state.get(name);
+    if (current == null) return;
+
+    if (healthy && current.state == ProcessState.error) {
+      // Recovered from transient failure.
+      _updateProcess(
+        name,
+        (p) =>
+            p.copyWith(state: ProcessState.running, errorMessage: () => null),
+      );
+    } else if (!healthy && current.state == ProcessState.running) {
+      _updateProcess(
+        name,
+        (p) => p.copyWith(
+          state: ProcessState.error,
+          errorMessage: () => 'Health check failed',
+        ),
+      );
+    }
+  }
+
   void _startHealthPolling(String name) {
     _healthTimers[name]?.cancel();
-    _healthTimers[name] = Timer.periodic(const Duration(seconds: 10), (
-      _,
-    ) async {
-      final p = state.get(name);
-      if (p == null) return;
-      // Only poll processes that are running or in recoverable error.
-      if (p.state != ProcessState.running && p.state != ProcessState.error) {
-        return;
-      }
-
-      final healthy = await _isHealthy(name);
-
-      // Re-fetch state after the async gap — the snapshot `p` is stale.
-      final current = state.get(name);
-      if (current == null) return;
-
-      if (healthy && current.state == ProcessState.error) {
-        // Recovered from transient failure.
-        _updateProcess(
-          name,
-          (p) =>
-              p.copyWith(state: ProcessState.running, errorMessage: () => null),
-        );
-      } else if (!healthy && current.state == ProcessState.running) {
-        _updateProcess(
-          name,
-          (p) => p.copyWith(
-            state: ProcessState.error,
-            errorMessage: () => 'Health check failed',
-          ),
-        );
-      }
+    _healthTimers[name] = Timer.periodic(_healthPollInterval, (_) async {
+      if (!_appVisible) return;
+      await _checkHealthOnce(name);
     });
   }
 

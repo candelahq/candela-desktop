@@ -1,5 +1,12 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:candela_desktop/models/candela_config.dart';
 import 'package:candela_desktop/models/span_stats.dart';
+import 'package:candela_desktop/providers.dart';
+import 'package:candela_desktop/screens/traces/traces_screen.dart';
+import 'package:candela_desktop/services/dashboard_notifier.dart';
+import 'package:candela_desktop/services/telemetry_service.dart';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -203,4 +210,75 @@ void main() {
       expect(statuses, {'ok', 'error'});
     });
   });
+
+  group('TracesScreen widget', () {
+    testWidgets('renders spans from dashboardProvider and debounces search', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final spans = [
+        _span(model: 'gpt-4o', provider: 'openai', spanId: 's1'),
+        _span(model: 'claude-sonnet', provider: 'anthropic', spanId: 's2'),
+      ];
+      final initialState = DashboardState(
+        result: TelemetryResult(
+          summary: const UsageSummary(
+            totalCalls: 2,
+            totalInputTokens: 200,
+            totalOutputTokens: 100,
+            totalCostUsd: 0.02,
+            avgLatencyMs: 500,
+            costOverTime: [],
+            tokensOverTime: [],
+            callsOverTime: [],
+          ),
+          models: const [],
+          spans: spans,
+          isTeamMode: false,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            configProvider.overrideWithValue(
+              const AsyncValue.data(CandelaConfig(path: '/tmp/test')),
+            ),
+            dashboardProvider.overrideWith(
+              () => _FakeDashboardNotifier(initialState),
+            ),
+          ],
+          child: const MaterialApp(home: TracesScreen()),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('2 spans'), findsOneWidget);
+      expect(find.text('gpt-4o'), findsOneWidget);
+      expect(find.text('claude-sonnet'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'claude');
+      // Immediate pump before 150ms debounce fires: both rows remain visible.
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('2 spans'), findsOneWidget);
+
+      // After the 150ms debounce elapses: filtered down to the matching span.
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.text('1 span'), findsOneWidget);
+      expect(find.text('claude-sonnet'), findsOneWidget);
+      expect(find.text('gpt-4o'), findsNothing);
+    });
+  });
+}
+
+class _FakeDashboardNotifier extends DashboardNotifier {
+  final DashboardState _initial;
+  _FakeDashboardNotifier(this._initial);
+
+  @override
+  DashboardState build() => _initial;
 }

@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../models/candela_config.dart';
 import '../../models/span_stats.dart';
+import '../../services/dashboard_notifier.dart';
 import '../../services/telemetry_service.dart';
 import '../../theme/colors.dart';
 import '../../providers.dart';
@@ -13,8 +13,9 @@ import '../../widgets/scope_toggle.dart';
 
 /// Full-page distributed trace viewer.
 ///
-/// Shows a searchable, filterable list of LLM call spans with expandable
-/// detail rows showing token counts, latency, cost, and timing.
+/// Consumes the shared [dashboardProvider] so trace viewing shares the single
+/// visibility-aware polling loop and response cache instead of running an
+/// independent background timer.
 class TracesScreen extends ConsumerStatefulWidget {
   const TracesScreen({super.key});
 
@@ -23,19 +24,9 @@ class TracesScreen extends ConsumerStatefulWidget {
 }
 
 class _TracesScreenState extends ConsumerState<TracesScreen> {
-  TokenTimeRange _range = TokenTimeRange.d7;
-  List<SpanRecord> _spans = [];
+  List<SpanRecord>? _lastSpans;
   List<SpanRecord> _filtered = [];
-  bool _loading = true;
-  String? _error;
-  Timer? _autoRefresh;
-  TelemetryService? _svc;
-  bool _initialized = false;
-  bool _isTeamMode = false;
-
-  /// Proxy cache TTL, set only when prompt caching is enabled. Spans carry no
-  /// per-request TTL, so this is always the current proxy setting.
-  String? _cacheTtl;
+  Timer? _searchDebounce;
 
   // Filters
   String _searchQuery = '';
@@ -44,84 +35,29 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
   _TraceSortCol _sortCol = _TraceSortCol.timestamp;
   bool _ascending = false;
 
-  // Cached filter options — computed once per fetch, not per rebuild.
+  // Cached filter options — computed once per span snapshot, not per rebuild.
   Set<String> _cachedModels = {};
   Set<String> _cachedStatuses = {};
 
   // Expansion
   String? _expandedSpanId;
 
-  @override
-  void initState() {
-    super.initState();
-    _initService();
-  }
-
-  Future<void> _initService() async {
-    if (_initialized) return;
-    _initialized = true;
-
-    final config = await ref.read(configServiceProvider).load();
-    if (!mounted) return;
-
-    _cacheTtl = config.vertexAI?.cachingEnabled == true
-        ? config.vertexAI?.cacheTTL
-        : null;
-
-    final isTeam =
-        config.mode == CandelaMode.team &&
-        config.remote != null &&
-        config.remote!.isNotEmpty;
-
-    if (isTeam) {
-      _isTeamMode = true;
-      // Route through the local proxy — it handles all IAP auth via its
-      // reverse proxy catch-all. No token management needed here.
-      _svc = TelemetryService(
-        port: config.port,
-        remoteUrl: 'http://localhost:${config.port}',
-      );
-    } else {
-      _svc = TelemetryService(port: config.port);
+  void _syncFromSpans(List<SpanRecord> spans) {
+    if (identical(_lastSpans, spans)) return;
+    _lastSpans = spans;
+    _cachedModels = spans.map((s) => s.model).toSet();
+    _cachedStatuses = spans.map((s) => s.status).toSet();
+    if (_modelFilter != null && !_cachedModels.contains(_modelFilter)) {
+      _modelFilter = null;
     }
-
-    await _fetch();
-    if (!mounted) return;
-    _autoRefresh = Timer.periodic(const Duration(seconds: 30), (_) => _fetch());
-  }
-
-  Future<void> _fetch() async {
-    if (!mounted || _svc == null) return;
-    setState(() => _loading = true);
-    try {
-      final result = await _svc!.fetch(
-        _range,
-        userScope: _isTeamMode ? ref.read(dashboardProvider).userScope : null,
-      );
-      if (!mounted) return;
-      setState(() {
-        _spans = result?.spans ?? [];
-        _cachedModels = _spans.map((s) => s.model).toSet();
-        _cachedStatuses = _spans.map((s) => s.status).toSet();
-        _loading = false;
-        _error = result == null
-            ? 'Could not reach the Candela proxy. Is it running?'
-            : result.error != null
-            ? 'Connection error'
-            : null;
-        _applyFilters();
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = 'Failed to load traces: $e';
-      });
+    if (_statusFilter != null && !_cachedStatuses.contains(_statusFilter)) {
+      _statusFilter = null;
     }
+    _applyFilters(spans);
   }
 
-  void _applyFilters() {
-    var list = List<SpanRecord>.from(_spans);
+  void _applyFilters(List<SpanRecord> spans) {
+    var list = List<SpanRecord>.from(spans);
 
     if (_searchQuery.isNotEmpty) {
       final q = _searchQuery.toLowerCase();
@@ -162,9 +98,21 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
     _filtered = list;
   }
 
-  void _setRange(TokenTimeRange r) {
-    setState(() => _range = r);
-    _fetch();
+  String? _errorMessage(DashboardState state) {
+    final result = state.result;
+    if (result == null && !state.loading) {
+      return 'Could not reach the Candela proxy. Is it running?';
+    }
+    if (result?.error == TelemetryErrorKind.authExpired) {
+      return 'Session expired — run: candela auth login';
+    }
+    if (result?.error != null) {
+      return 'Connection error';
+    }
+    if (result == null && state.errorMessage != null) {
+      return 'Failed to load traces: ${state.errorMessage}';
+    }
+    return null;
   }
 
   Set<String> get _availableModels => _cachedModels;
@@ -173,26 +121,35 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
 
   @override
   void dispose() {
-    _autoRefresh?.cancel();
-    _svc?.dispose();
+    _searchDebounce?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final dashboardState = ref.watch(dashboardProvider);
+    final notifier = ref.read(dashboardProvider.notifier);
+    final config = ref.watch(configProvider).value;
+    final cacheTtl = config?.vertexAI?.cachingEnabled == true
+        ? config?.vertexAI?.cacheTTL
+        : null;
+
+    _syncFromSpans(dashboardState.spans);
+    final error = _errorMessage(dashboardState);
+
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Column(
         children: [
-          _buildHeader(),
+          _buildHeader(dashboardState, notifier),
           _buildFilterBar(),
-          Expanded(child: _buildBody()),
+          Expanded(child: _buildBody(dashboardState, error, cacheTtl)),
         ],
       ),
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildHeader(DashboardState state, DashboardNotifier notifier) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       decoration: const BoxDecoration(
@@ -222,20 +179,23 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
               ),
             ],
           ),
-          if (_isTeamMode) ...[
+          if (state.isTeamMode) ...[
             const SizedBox(width: 12),
             ScopeToggle(
-              scope: ref.watch(dashboardProvider).userScope,
-              onChanged: (s) {
-                ref.read(dashboardProvider.notifier).setUserScope(s);
-                _fetch();
-              },
+              scope: state.userScope,
+              onChanged: (s) => notifier.setUserScope(s),
             ),
           ],
           const Spacer(),
-          _TimeRangeChips(value: _range, onChanged: _setRange),
+          _TimeRangeChips(
+            value: state.range,
+            onChanged: (r) => notifier.setRange(r),
+          ),
           const SizedBox(width: 10),
-          _RefreshButton(onRefresh: _fetch, loading: _loading),
+          _RefreshButton(
+            onRefresh: () => notifier.fetch(),
+            loading: state.loading,
+          ),
         ],
       ),
     );
@@ -255,10 +215,19 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
             child: SizedBox(
               height: 34,
               child: TextField(
-                onChanged: (v) => setState(() {
+                onChanged: (v) {
                   _searchQuery = v;
-                  _applyFilters();
-                }),
+                  _searchDebounce?.cancel();
+                  _searchDebounce = Timer(
+                    const Duration(milliseconds: 150),
+                    () {
+                      if (!mounted) return;
+                      setState(() {
+                        _applyFilters(ref.read(dashboardProvider).spans);
+                      });
+                    },
+                  );
+                },
                 style: const TextStyle(
                   fontSize: 13,
                   color: CandelaColors.textPrimary,
@@ -300,7 +269,7 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
             options: _availableModels.toList()..sort(),
             onChanged: (v) => setState(() {
               _modelFilter = v;
-              _applyFilters();
+              _applyFilters(ref.read(dashboardProvider).spans);
             }),
           ),
           const SizedBox(width: 8),
@@ -310,7 +279,7 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
             options: _availableStatuses.toList()..sort(),
             onChanged: (v) => setState(() {
               _statusFilter = v;
-              _applyFilters();
+              _applyFilters(ref.read(dashboardProvider).spans);
             }),
           ),
         ],
@@ -318,8 +287,8 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
     );
   }
 
-  Widget _buildBody() {
-    if (_error != null && _spans.isEmpty) {
+  Widget _buildBody(DashboardState state, String? error, String? cacheTtl) {
+    if (error != null && state.spans.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -331,7 +300,7 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
             ),
             const SizedBox(height: 12),
             Text(
-              _error!,
+              error,
               style: const TextStyle(color: CandelaColors.textSecondary),
             ),
           ],
@@ -339,7 +308,7 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
       );
     }
 
-    if (_filtered.isEmpty && !_loading) {
+    if (_filtered.isEmpty && !state.loading) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -384,7 +353,7 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
               return _SpanRow(
                 span: span,
                 isExpanded: isExpanded,
-                cacheTtl: _cacheTtl,
+                cacheTtl: cacheTtl,
                 onTap: () => setState(() {
                   _expandedSpanId = isExpanded ? null : span.spanId;
                 }),
@@ -427,7 +396,7 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
             _sortCol = col;
             _ascending = false;
           }
-          _applyFilters();
+          _applyFilters(ref.read(dashboardProvider).spans);
         }),
         child: Row(
           children: [

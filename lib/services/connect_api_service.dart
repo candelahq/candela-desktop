@@ -37,12 +37,16 @@ DateTime _fromTimestamp(ts.Timestamp t) {
 
 /// Creates a Connect protocol transport for the Candela backend.
 ///
-/// Uses [io.HttpClient] for desktop (HTTP/1.1).
-Transport createCandelaTransport({required String baseUrl}) {
+/// Uses [io.HttpClient] for desktop (HTTP/1.1). Pass [httpClient] when the
+/// caller owns the client's lifecycle and will close it on disposal.
+Transport createCandelaTransport({
+  required String baseUrl,
+  io.HttpClient? httpClient,
+}) {
   return connect_protocol.Transport(
     baseUrl: baseUrl,
     codec: const ProtoCodec(),
-    httpClient: createHttpClient(io.HttpClient()),
+    httpClient: createHttpClient(httpClient ?? io.HttpClient()),
   );
 }
 
@@ -53,16 +57,33 @@ Transport createCandelaTransport({required String baseUrl}) {
 class ConnectApiService {
   final DashboardServiceClient _dashboard;
   final String? _authToken;
+  final io.HttpClient? _ownedHttpClient;
 
-  ConnectApiService({required String baseUrl, this._authToken})
-    : _dashboard = DashboardServiceClient(
-        createCandelaTransport(baseUrl: baseUrl),
+  ConnectApiService({required String baseUrl, String? authToken})
+    : this._withOwnedClient(
+        baseUrl: baseUrl,
+        authToken: authToken,
+        ownedClient: io.HttpClient(),
       );
+
+  ConnectApiService._withOwnedClient({
+    required String baseUrl,
+    this._authToken,
+    required io.HttpClient ownedClient,
+  }) : _dashboard = DashboardServiceClient(
+         createCandelaTransport(baseUrl: baseUrl, httpClient: ownedClient),
+       ),
+       _ownedHttpClient = ownedClient;
 
   /// Injectable constructor for testing with a custom transport.
   @visibleForTesting
   ConnectApiService.withTransport(Transport transport, {this._authToken})
-    : _dashboard = DashboardServiceClient(transport);
+    : _dashboard = DashboardServiceClient(transport),
+      _ownedHttpClient = null;
+
+  /// Close the underlying [io.HttpClient] connection pool if owned by this
+  /// instance.
+  void dispose() => _ownedHttpClient?.close();
 
   Headers? get _headers {
     if (_authToken == null) return null;

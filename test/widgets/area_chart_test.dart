@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:candela_desktop/models/span_stats.dart';
@@ -74,15 +76,15 @@ void main() {
       tester,
     ) async {
       await tester.pumpWidget(_wrap(_chart()));
-      // Scaffold adds its own CustomPaint; our chart adds at least one more.
+      // Scaffold adds its own CustomPaint; our chart adds base + hover painters.
       expect(find.byType(CustomPaint), findsWidgets);
-      // Specifically, CandelaAreaChart's CustomPaint is present.
+      // Specifically, CandelaAreaChart renders base + hover CustomPaints.
       expect(
         find.descendant(
           of: find.byType(CandelaAreaChart),
           matching: find.byType(CustomPaint),
         ),
-        findsOneWidget,
+        findsNWidgets(2),
       );
     });
 
@@ -112,7 +114,7 @@ void main() {
           of: find.byType(CandelaAreaChart),
           matching: find.byType(CustomPaint),
         ),
-        findsOneWidget,
+        findsNWidgets(2),
       );
     });
 
@@ -171,7 +173,76 @@ void main() {
 
     testWidgets('no tooltip visible before any hover', (tester) async {
       await tester.pumpWidget(_wrap(_chart(data: _points(24))));
-      expect(find.byType(Positioned), findsNothing);
+      // Hover overlay uses Positioned.fill, while tooltip adds Text widgets.
+      expect(
+        find.descendant(
+          of: find.byType(CandelaAreaChart),
+          matching: find.byType(Positioned),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(CandelaAreaChart),
+          matching: find.byType(Text),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets('isolates base chart in RepaintBoundary from hover overlay', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_wrap(_chart(data: _points(24))));
+      final boundaryFinder = find.descendant(
+        of: find.byType(CandelaAreaChart),
+        matching: find.byType(RepaintBoundary),
+      );
+      expect(boundaryFinder, findsOneWidget);
+      expect(
+        find.descendant(of: boundaryFinder, matching: find.byType(CustomPaint)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(CandelaAreaChart),
+          matching: find.byType(CustomPaint),
+        ),
+        findsNWidgets(2),
+      );
+    });
+
+    testWidgets('hovering shows and exiting hides tooltip cleanly', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_wrap(_chart(data: _points(4))));
+      final chartBox = tester.getRect(find.byType(CandelaAreaChart));
+
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset.zero);
+      addTearDown(gesture.removePointer);
+
+      await gesture.moveTo(chartBox.center);
+      await tester.pump();
+
+      expect(
+        find.descendant(
+          of: find.byType(CandelaAreaChart),
+          matching: find.byType(Text),
+        ),
+        findsNWidgets(2),
+      );
+
+      await gesture.moveTo(Offset(chartBox.right + 50, chartBox.bottom + 50));
+      await tester.pump();
+
+      expect(
+        find.descendant(
+          of: find.byType(CandelaAreaChart),
+          matching: find.byType(Text),
+        ),
+        findsNothing,
+      );
     });
 
     testWidgets('MouseRegion is present inside chart', (tester) async {
@@ -244,7 +315,7 @@ void main() {
           of: find.byType(CandelaAreaChart),
           matching: find.byType(CustomPaint),
         ),
-        findsOneWidget,
+        findsNWidgets(2),
       );
 
       outerSetState(() => data = []);

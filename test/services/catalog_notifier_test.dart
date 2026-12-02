@@ -1,7 +1,52 @@
+import 'dart:async';
+import 'dart:io' as io;
+
+import 'package:connectrpc/connect.dart' as connect;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:candela_desktop/services/catalog_notifier.dart';
-import 'package:candela_desktop/models/candela_config.dart';
 import 'package:candela_desktop/gen/candela/types/model_catalog.pb.dart';
+import 'package:candela_desktop/gen/candela/v1/model_catalog_service.connect.client.dart';
+import 'package:candela_desktop/gen/candela/v1/model_catalog_service.pb.dart';
+import 'package:candela_desktop/models/candela_config.dart';
+import 'package:candela_desktop/services/catalog_notifier.dart';
+
+class _TrackingHttpClient extends Fake implements io.HttpClient {
+  int closeCount = 0;
+
+  @override
+  void close({bool force = false}) {
+    closeCount++;
+  }
+}
+
+class _FakeTransport implements connect.Transport {
+  final Future<Object> Function(connect.Spec<Object, Object> spec, Object input)
+  onUnary;
+
+  _FakeTransport(this.onUnary);
+
+  @override
+  Future<connect.UnaryResponse<I, O>> unary<I extends Object, O extends Object>(
+    connect.Spec<I, O> spec,
+    I input, [
+    connect.CallOptions? options,
+  ]) async {
+    final result = await onUnary(spec, input) as O;
+    return connect.UnaryResponse(
+      spec,
+      connect.Headers(),
+      result,
+      connect.Headers(),
+    );
+  }
+
+  @override
+  Future<connect.StreamResponse<I, O>> stream<
+    I extends Object,
+    O extends Object
+  >(connect.Spec<I, O> spec, Stream<I> input, [connect.CallOptions? options]) {
+    throw UnimplementedError();
+  }
+}
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -355,5 +400,159 @@ void main() {
       expect(controller.state.loading, isTrue);
       controller.dispose();
     });
+  });
+
+  // ── CatalogController — HTTP client lifecycle & stale-fetch guard ─────────
+
+  group('CatalogController — lifecycle and stale-fetch guard', () {
+    test(
+      'closes prior HttpClient on reconfigure and active client on dispose',
+      () {
+        final createdClients = <_TrackingHttpClient>[];
+        final controller = CatalogController(
+          httpClientFactory: () {
+            final client = _TrackingHttpClient();
+            createdClients.add(client);
+            return client;
+          },
+        );
+
+        controller.configure(
+          const CandelaConfig(path: '/tmp/test', mode: CandelaMode.solo),
+        );
+        expect(createdClients, hasLength(1));
+        expect(createdClients[0].closeCount, 0);
+
+        controller.configure(
+          const CandelaConfig(
+            path: '/tmp/test',
+            mode: CandelaMode.solo,
+            port: 9090,
+          ),
+        );
+        expect(createdClients, hasLength(2));
+        expect(createdClients[0].closeCount, 1);
+        expect(createdClients[1].closeCount, 0);
+
+        controller.dispose();
+        expect(createdClients[1].closeCount, 1);
+
+        // Double-dispose does not close the already-cleared client again.
+        controller.dispose();
+        expect(createdClients[1].closeCount, 1);
+      },
+    );
+
+    test(
+      'stale overlapping fetch result does not overwrite newer fetch',
+      () async {
+        final completers = <Completer<ListModelCatalogResponse>>[];
+        final controller = CatalogController.withClient(
+          ModelCatalogServiceClient(
+            _FakeTransport((spec, input) {
+              final c = Completer<ListModelCatalogResponse>();
+              completers.add(c);
+              return c.future;
+            }),
+          ),
+        );
+
+        final firstFetch = controller.fetch();
+        final secondFetch = controller.fetch();
+        expect(completers, hasLength(2));
+
+        // Newer fetch completes first with newer models.
+        completers[1].complete(
+          ListModelCatalogResponse(
+            models: [_entry(modelId: 'claude-sonnet', provider: 'anthropic')],
+            source: 'fresh',
+          ),
+        );
+        await secondFetch;
+        expect(controller.state.loading, isFalse);
+        expect(controller.state.source, 'fresh');
+        expect(controller.state.models.single.modelId, 'claude-sonnet');
+
+        // Stale first fetch resolves later and must be ignored.
+        completers[0].complete(
+          ListModelCatalogResponse(
+            models: [_entry(modelId: 'stale-model', provider: 'openai')],
+            source: 'stale',
+          ),
+        );
+        await firstFetch;
+        expect(controller.state.source, 'fresh');
+        expect(controller.state.models.single.modelId, 'claude-sonnet');
+        controller.dispose();
+      },
+    );
+
+    test(
+      'stale overlapping fetch error does not overwrite newer fetch',
+      () async {
+        final completers = <Completer<ListModelCatalogResponse>>[];
+        final controller = CatalogController.withClient(
+          ModelCatalogServiceClient(
+            _FakeTransport((spec, input) {
+              final c = Completer<ListModelCatalogResponse>();
+              completers.add(c);
+              return c.future;
+            }),
+          ),
+        );
+
+        final firstFetch = controller.fetch();
+        final secondFetch = controller.fetch();
+        expect(completers, hasLength(2));
+
+        completers[1].complete(
+          ListModelCatalogResponse(
+            models: [_entry(modelId: 'gpt-4o')],
+            source: 'fresh',
+          ),
+        );
+        await secondFetch;
+
+        completers[0].completeError(Exception('stale failure'));
+        await firstFetch;
+
+        expect(controller.state.error, isNull);
+        expect(controller.state.models.single.modelId, 'gpt-4o');
+        controller.dispose();
+      },
+    );
+
+    test(
+      'in-flight fetch is discarded if configure() runs before it resolves',
+      () async {
+        final completer = Completer<ListModelCatalogResponse>();
+        final controller = CatalogController.withClient(
+          ModelCatalogServiceClient(
+            _FakeTransport((spec, input) => completer.future),
+          ),
+        );
+
+        final pendingFetch = controller.fetch();
+        controller.configure(
+          const CandelaConfig(
+            path: '/tmp/test',
+            mode: CandelaMode.solo,
+            port: 9091,
+          ),
+        );
+
+        completer.complete(
+          ListModelCatalogResponse(
+            models: [_entry(modelId: 'old-config-model')],
+            source: 'old',
+          ),
+        );
+        await pendingFetch;
+
+        expect(controller.state.models, isEmpty);
+        expect(controller.state.source, isEmpty);
+        controller.dispose();
+      },
+    );
   });
 }

@@ -1,7 +1,12 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:candela_desktop/models/budget_info.dart';
+import 'package:candela_desktop/models/candela_config.dart';
 import 'package:candela_desktop/models/span_stats.dart';
+import 'package:candela_desktop/providers.dart';
 import 'package:candela_desktop/screens/dashboard/dashboard_screen.dart';
+import 'package:candela_desktop/services/budget_notification_service.dart';
 import 'package:candela_desktop/services/dashboard_notifier.dart';
 import 'package:candela_desktop/services/telemetry_service.dart';
 import 'package:candela_desktop/theme/colors.dart';
@@ -413,4 +418,182 @@ void main() {
       expect(find.text('42'), findsOneWidget);
     });
   });
+
+  group('DashboardScreen — derived summary caching & model filter', () {
+    testWidgets(
+      'caches derived summary across rebuilds and updates on filter/range/result changes',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeNotifSvc = _TrackingBudgetNotificationService();
+        DashboardScreen.setNotificationServiceForTest(fakeNotifSvc);
+        addTearDown(() => DashboardScreen.setNotificationServiceForTest(null));
+
+        TelemetryResult makeResult({
+          required int calls,
+          required double cost,
+          required List<String> modelNames,
+          BudgetInfo? budget,
+        }) => TelemetryResult(
+          summary: _summary(calls: calls, cost: cost),
+          models: modelNames
+              .map(
+                (name) => ModelBreakdown(
+                  model: name,
+                  provider: 'openai',
+                  callCount: calls,
+                  inputTokens: 1000,
+                  outputTokens: 500,
+                  costUsd: cost,
+                  avgLatencyMs: 250,
+                ),
+              )
+              .toList(),
+          spans: const [],
+          isTeamMode: false,
+          budget: budget,
+        );
+
+        final initialBudget = BudgetInfo(
+          limitUsd: 10.0,
+          spentUsd: 8.5,
+          tokensUsed: 1000,
+          period: BudgetPeriodKind.daily,
+          periodEnd: DateTime.utc(2026, 12, 3),
+        );
+        final initialResult = makeResult(
+          calls: 10,
+          cost: 0.25,
+          modelNames: const ['gpt-4o', 'claude-sonnet'],
+          budget: initialBudget,
+        );
+        final filteredGptSummary = _summary(calls: 4, cost: 0.1);
+        final filteredModels = <String?>[];
+        final fakeNotifier = _FakeDashboardNotifier(
+          DashboardState(result: initialResult, range: TokenTimeRange.d7),
+          filteredGptSummary,
+          filteredModels.add,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              configProvider.overrideWithValue(
+                const AsyncValue.data(CandelaConfig(path: '/tmp/test')),
+              ),
+              dashboardProvider.overrideWith(() => fakeNotifier),
+            ],
+            child: const MaterialApp(home: DashboardScreen()),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('\$0.2500'), findsWidgets);
+        expect(filteredModels, isEmpty);
+        expect(fakeNotifSvc.evaluatedBudgets, [initialBudget]);
+
+        // Select 'gpt-4o' from the model selector dropdown.
+        await tester.tap(find.byType(DropdownButton<String?>));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('gpt-4o').last);
+        await tester.pumpAndSettle();
+
+        expect(filteredModels, ['gpt-4o']);
+        expect(find.text('\$0.1000'), findsWidgets);
+        // Model filter rebuild must NOT re-evaluate the same result's budget.
+        expect(fakeNotifSvc.evaluatedBudgets, [initialBudget]);
+
+        // Unrelated rebuild (loading toggle with same TelemetryResult instance)
+        // must reuse cached filtered summary without recomputing or evaluating.
+        fakeNotifier.emit(
+          DashboardState(
+            result: initialResult,
+            loading: true,
+            range: TokenTimeRange.d7,
+          ),
+        );
+        await tester.pump();
+        expect(filteredModels, ['gpt-4o']);
+        expect(fakeNotifSvc.evaluatedBudgets, [initialBudget]);
+
+        // Changing range invalidates the derived-summary cache, still same result.
+        fakeNotifier.emit(
+          DashboardState(
+            result: initialResult,
+            loading: false,
+            range: TokenTimeRange.d30,
+          ),
+        );
+        await tester.pump();
+        expect(filteredModels, ['gpt-4o', 'gpt-4o']);
+        expect(fakeNotifSvc.evaluatedBudgets, [initialBudget]);
+
+        // Emitting a new result updates both unique models and summary cleanly,
+        // and evaluates the new result's budget once.
+        final updatedBudget = BudgetInfo(
+          limitUsd: 10.0,
+          spentUsd: 9.0,
+          tokensUsed: 2000,
+          period: BudgetPeriodKind.daily,
+          periodEnd: DateTime.utc(2026, 12, 3),
+        );
+        final updatedResult = makeResult(
+          calls: 20,
+          cost: 0.5,
+          modelNames: const ['gpt-4o', 'gemini-2.5-pro'],
+          budget: updatedBudget,
+        );
+        fakeNotifier.emit(
+          DashboardState(
+            result: updatedResult,
+            loading: false,
+            range: TokenTimeRange.d30,
+          ),
+        );
+        await tester.pump();
+        expect(filteredModels, ['gpt-4o', 'gpt-4o', 'gpt-4o']);
+        expect(find.text('gemini-2.5-pro'), findsOneWidget);
+        expect(fakeNotifSvc.evaluatedBudgets, [initialBudget, updatedBudget]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+}
+
+class _TrackingBudgetNotificationService extends BudgetNotificationService {
+  final List<BudgetInfo> evaluatedBudgets = [];
+
+  @override
+  Future<void> init() async {}
+
+  @override
+  Future<void> evaluate(BudgetInfo budget) async {
+    evaluatedBudgets.add(budget);
+  }
+}
+
+class _FakeDashboardNotifier extends DashboardNotifier {
+  final DashboardState _initial;
+  final UsageSummary? _filteredOverride;
+  final void Function(String?)? _onBuildFilteredSummary;
+
+  _FakeDashboardNotifier(
+    this._initial, [
+    this._filteredOverride,
+    this._onBuildFilteredSummary,
+  ]);
+
+  @override
+  DashboardState build() => _initial;
+
+  void emit(DashboardState next) => state = next;
+
+  @override
+  UsageSummary? buildFilteredSummary(String? selectedModel) {
+    _onBuildFilteredSummary?.call(selectedModel);
+    return _filteredOverride ?? state.summary;
+  }
 }

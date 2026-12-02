@@ -57,6 +57,16 @@ class DashboardScreen extends ConsumerStatefulWidget {
     return null;
   }
 
+  /// Overrides the shared [BudgetNotificationService] in widget tests to avoid
+  /// platform-channel initialization and verify notification evaluation cadence.
+  @visibleForTesting
+  static void setNotificationServiceForTest(
+    BudgetNotificationService? service,
+  ) {
+    _DashboardScreenState._notifSvc = service ?? BudgetNotificationService();
+    _DashboardScreenState._notifInitialized = false;
+  }
+
   @override
   ConsumerState<DashboardScreen> createState() => _DashboardScreenState();
 }
@@ -64,10 +74,19 @@ class DashboardScreen extends ConsumerStatefulWidget {
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   String? _selectedModel;
 
+  // Cached per-(result, selectedModel, range) so widget rebuilds (e.g. hover,
+  // config updates, loading toggles) do not recompute filtered summaries or
+  // model lists unnecessarily.
+  TelemetryResult? _cachedResult;
+  String? _cachedSelectedModel;
+  TokenTimeRange? _cachedRange;
+  UsageSummary? _cachedSummary;
+  List<String> _cachedUniqueModels = const [];
+  TelemetryResult? _lastEvaluatedBudgetResult;
+
   // Static so the notification service (and its de-duplication state) survives
   // widget tree rebuilds and navigation away from/back to the dashboard.
-  static final BudgetNotificationService _notifSvc =
-      BudgetNotificationService();
+  static BudgetNotificationService _notifSvc = BudgetNotificationService();
   static bool _notifInitialized = false;
 
   @override
@@ -87,27 +106,53 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     setState(() => _selectedModel = model);
   }
 
+  void _syncDerivedCache(DashboardState state, DashboardNotifier notifier) {
+    final resultChanged = !identical(_cachedResult, state.result);
+    if (resultChanged) {
+      _cachedUniqueModels =
+          state.result?.models.map((m) => m.model).toSet().toList() ?? const [];
+    }
+
+    if (resultChanged ||
+        _cachedSelectedModel != _selectedModel ||
+        _cachedRange != state.range) {
+      _cachedResult = state.result;
+      _cachedSelectedModel = _selectedModel;
+      _cachedRange = state.range;
+      _cachedSummary = _selectedModel == null
+          ? state.summary
+          : notifier.buildFilteredSummary(_selectedModel);
+    }
+  }
+
+  void _maybeEvaluateBudget(TelemetryResult? result) {
+    final budget = result?.budget;
+    if (budget == null || identical(_lastEvaluatedBudgetResult, result)) {
+      return;
+    }
+    _lastEvaluatedBudgetResult = result;
+    unawaited(_notifSvc.evaluate(budget));
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<DashboardState>(dashboardProvider, (prev, next) {
+      if (!identical(prev?.result, next.result)) {
+        _maybeEvaluateBudget(next.result);
+      }
+    });
+
     final state = ref.watch(dashboardProvider);
     final notifier = ref.read(dashboardProvider.notifier);
     final config = ref.watch(configProvider).value;
 
-    // Update filtered summary when notifier data changes.
-    final summary = _selectedModel == null
-        ? state.summary
-        : notifier.buildFilteredSummary(_selectedModel);
+    _syncDerivedCache(state, notifier);
+    _maybeEvaluateBudget(state.result);
 
-    final uniqueModels =
-        state.result?.models.map((m) => m.model).toSet().toList() ?? [];
-
+    final summary = _cachedSummary;
+    final uniqueModels = _cachedUniqueModels;
     final error = DashboardScreen.errorMessageFor(state);
     final cachingMode = config?.vertexAI?.cachingMode ?? 'off';
-
-    // Fire threshold notifications when budget data is available.
-    if (state.result?.budget != null) {
-      unawaited(_notifSvc.evaluate(state.result!.budget!));
-    }
 
     return Scaffold(
       backgroundColor: CandelaColors.bgPrimary,

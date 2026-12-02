@@ -593,7 +593,7 @@ void main() {
 
         var healthRequests = 0;
         notifier.setRunner(const _NoopProcessRunner());
-        notifier.setHealthPollInterval(const Duration(milliseconds: 25));
+        notifier.setHealthPollInterval(const Duration(milliseconds: 40));
         notifier.setHttpClient(
           MockClient((req) async {
             if (req.url.path == '/_local/api/traces' &&
@@ -613,20 +613,83 @@ void main() {
           ProcessState.running,
         );
 
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await Future<void>.delayed(const Duration(milliseconds: 110));
         expect(healthRequests, greaterThanOrEqualTo(2));
 
         notifier.setAppVisible(false);
+        // Let any already-dispatched MockClient request finish before snapshotting.
+        await Future<void>.delayed(const Duration(milliseconds: 15));
         final countAtPause = healthRequests;
-        await Future<void>.delayed(const Duration(milliseconds: 90));
+        await Future<void>.delayed(const Duration(milliseconds: 130));
         expect(healthRequests, countAtPause);
 
         notifier.setAppVisible(true);
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await Future<void>.delayed(const Duration(milliseconds: 25));
         expect(healthRequests, greaterThan(countAtPause));
       },
     );
+
+    test('refreshHealthChecks starts periodic health polling on recovery from error', () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(processManagerProvider.notifier);
+
+      var healthRequests = 0;
+      notifier.setRunner(const _FailingStartProcessRunner());
+      notifier.setHealthPollInterval(const Duration(milliseconds: 40));
+      notifier.setHttpClient(
+        MockClient((req) async {
+          if (req.url.path == '/_local/api/traces' &&
+              req.url.queryParameters['limit'] == '1') {
+            healthRequests++;
+            return http.Response('{"spans":[]}', 200);
+          }
+          return http.Response('Not found', 404);
+        }),
+      );
+
+      notifier.configure(providerNames: []);
+      await notifier.start('proxy');
+      expect(
+        container.read(processManagerProvider).get('proxy')?.state,
+        ProcessState.error,
+      );
+      expect(healthRequests, 0);
+
+      await notifier.refreshHealthChecks();
+      expect(
+        container.read(processManagerProvider).get('proxy')?.state,
+        ProcessState.running,
+      );
+      expect(healthRequests, 1);
+
+      await Future<void>.delayed(const Duration(milliseconds: 110));
+      expect(healthRequests, greaterThanOrEqualTo(2));
+    });
   });
+}
+
+class _FailingStartProcessRunner implements ProcessRunner {
+  const _FailingStartProcessRunner();
+
+  @override
+  Future<ProcessResult> run(
+    String executable,
+    List<String> arguments, {
+    Map<String, String>? environment,
+    String? workingDirectory,
+    bool runInShell = false,
+  }) async => ProcessResult(0, 0, '/usr/local/bin/candela', '');
+
+  @override
+  Future<Process> start(
+    String executable,
+    List<String> arguments, {
+    Map<String, String>? environment,
+    String? workingDirectory,
+    bool runInShell = false,
+    ProcessStartMode mode = ProcessStartMode.normal,
+  }) async => throw Exception('launch failed');
 }
 
 class _NoopProcessRunner implements ProcessRunner {

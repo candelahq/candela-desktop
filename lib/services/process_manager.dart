@@ -676,6 +676,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
         (p) =>
             p.copyWith(state: ProcessState.running, errorMessage: () => null),
       );
+      _startHealthPolling(name);
     } else if (!healthy && current.state == ProcessState.running) {
       _updateProcess(
         name,

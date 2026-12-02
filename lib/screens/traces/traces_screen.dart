@@ -25,6 +25,7 @@ class TracesScreen extends ConsumerStatefulWidget {
 
 class _TracesScreenState extends ConsumerState<TracesScreen> {
   List<SpanRecord>? _lastSpans;
+  bool _lastWasError = false;
   List<SpanRecord> _filtered = [];
   Timer? _searchDebounce;
 
@@ -42,16 +43,19 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
   // Expansion
   String? _expandedSpanId;
 
-  void _syncFromSpans(List<SpanRecord> spans) {
-    if (identical(_lastSpans, spans)) return;
+  void _syncFromSpans(List<SpanRecord> spans, {required bool isError}) {
+    if (identical(_lastSpans, spans) && _lastWasError == isError) return;
     _lastSpans = spans;
-    _cachedModels = spans.map((s) => s.model).toSet();
-    _cachedStatuses = spans.map((s) => s.status).toSet();
-    if (_modelFilter != null && !_cachedModels.contains(_modelFilter)) {
-      _modelFilter = null;
-    }
-    if (_statusFilter != null && !_cachedStatuses.contains(_statusFilter)) {
-      _statusFilter = null;
+    _lastWasError = isError;
+    if (!isError) {
+      _cachedModels = spans.map((s) => s.model).toSet();
+      _cachedStatuses = spans.map((s) => s.status).toSet();
+      if (_modelFilter != null && !_cachedModels.contains(_modelFilter)) {
+        _modelFilter = null;
+      }
+      if (_statusFilter != null && !_cachedStatuses.contains(_statusFilter)) {
+        _statusFilter = null;
+      }
     }
     _applyFilters(spans);
   }
@@ -134,8 +138,11 @@ class _TracesScreenState extends ConsumerState<TracesScreen> {
         ? config?.vertexAI?.cacheTTL
         : null;
 
-    _syncFromSpans(dashboardState.spans);
     final error = _errorMessage(dashboardState);
+    final isErrorSnapshot =
+        dashboardState.error != null ||
+        (dashboardState.result == null && dashboardState.errorMessage != null);
+    _syncFromSpans(dashboardState.spans, isError: isErrorSnapshot);
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,

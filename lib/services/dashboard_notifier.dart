@@ -105,6 +105,10 @@ class DashboardController {
 
   int _coldStartRetries = 0;
 
+  /// Monotonically incremented on each fetch or parameter change so stale
+  /// in-flight responses are discarded instead of overwriting newer state.
+  int _fetchGeneration = 0;
+
   /// Whether the app is currently in the foreground.
   bool _appVisible = true;
 
@@ -146,6 +150,7 @@ class DashboardController {
         config.remote != null &&
         config.remote!.isNotEmpty;
 
+    _fetchGeneration++;
     _coldStartRetries = 0;
     _retryTimer?.cancel();
     _retryTimer = null;
@@ -221,14 +226,23 @@ class DashboardController {
   Future<void> fetch() async {
     if (_telemetry == null || _disposed) return;
 
+    final requestId = ++_fetchGeneration;
+    final requestRange = state.range;
+    final requestScope = state.userScope;
+
     state = state.copyWith(loading: true, clearError: true);
 
     try {
       final result = await _telemetry!.fetch(
-        state.range,
-        userScope: state.userScope,
+        requestRange,
+        userScope: requestScope,
       );
-      if (_disposed) return;
+      if (_disposed ||
+          requestId != _fetchGeneration ||
+          requestRange != state.range ||
+          requestScope != state.userScope) {
+        return;
+      }
       _lastFetchAt = DateTime.now().toUtc();
       if (result == null || result.error == TelemetryErrorKind.unreachable) {
         _scheduleColdStartRetry();
@@ -240,7 +254,12 @@ class DashboardController {
       }
       state = state.copyWith(result: result, loading: false, clearError: true);
     } catch (e) {
-      if (_disposed) return;
+      if (_disposed ||
+          requestId != _fetchGeneration ||
+          requestRange != state.range ||
+          requestScope != state.userScope) {
+        return;
+      }
       _scheduleColdStartRetry();
       state = state.copyWith(loading: false, errorMessage: e.toString());
     }
@@ -263,6 +282,7 @@ class DashboardController {
   Future<void> setRange(TokenTimeRange range) async {
     state = state.copyWith(range: range);
     _lastFetchAt = null; // Invalidate cache — new range needs fresh data.
+    _fetchGeneration++;
     _coldStartRetries = 0;
     _retryTimer?.cancel();
     _retryTimer = null;
@@ -273,6 +293,7 @@ class DashboardController {
   Future<void> setUserScope(UserScope scope) async {
     state = state.copyWith(userScope: scope);
     _lastFetchAt = null;
+    _fetchGeneration++;
     _coldStartRetries = 0;
     _retryTimer?.cancel();
     _retryTimer = null;

@@ -272,6 +272,88 @@ void main() {
       expect(find.text('claude-sonnet'), findsOneWidget);
       expect(find.text('gpt-4o'), findsNothing);
     });
+
+    testWidgets(
+      'preserves selected model filter across error snapshot and clears on empty success',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        TelemetryResult dataResult(List<SpanRecord> spans) => TelemetryResult(
+          summary: const UsageSummary(
+            totalCalls: 2,
+            totalInputTokens: 200,
+            totalOutputTokens: 100,
+            totalCostUsd: 0.02,
+            avgLatencyMs: 500,
+            costOverTime: [],
+            tokensOverTime: [],
+            callsOverTime: [],
+          ),
+          models: const [],
+          spans: spans,
+          isTeamMode: false,
+        );
+
+        final spans = [
+          _span(model: 'gpt-4o', provider: 'openai', spanId: 's1'),
+          _span(model: 'claude-sonnet', provider: 'anthropic', spanId: 's2'),
+        ];
+        final fake = _FakeDashboardNotifier(
+          DashboardState(result: dataResult(spans)),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              configProvider.overrideWithValue(
+                const AsyncValue.data(CandelaConfig(path: '/tmp/test')),
+              ),
+              dashboardProvider.overrideWith(() => fake),
+            ],
+            child: const MaterialApp(home: TracesScreen()),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('2 spans'), findsOneWidget);
+
+        // Select 'gpt-4o' from the Model dropdown.
+        await tester.tap(find.byType(DropdownButton<String?>).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('gpt-4o').last);
+        await tester.pumpAndSettle();
+        expect(find.text('1 span'), findsOneWidget);
+
+        // Transient error snapshot should preserve the selected filter.
+        fake.emit(
+          const DashboardState(
+            result: TelemetryResult.withError(
+              isTeamMode: false,
+              error: TelemetryErrorKind.unreachable,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Connection error'), findsOneWidget);
+
+        // Recovery with both models still applies the preserved 'gpt-4o' filter.
+        fake.emit(DashboardState(result: dataResult(spans)));
+        await tester.pump();
+        expect(find.text('1 span'), findsOneWidget);
+
+        // Successful empty snapshot clears the stale filter cleanly.
+        fake.emit(
+          const DashboardState(
+            result: TelemetryResult.empty(isTeamMode: false),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('0 spans'), findsOneWidget);
+      },
+    );
   });
 }
 
@@ -281,4 +363,6 @@ class _FakeDashboardNotifier extends DashboardNotifier {
 
   @override
   DashboardState build() => _initial;
+
+  void emit(DashboardState next) => state = next;
 }

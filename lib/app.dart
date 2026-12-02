@@ -208,7 +208,9 @@ class _AppShellState extends ConsumerState<AppShell>
   /// with an immediate refresh.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final visible = state == AppLifecycleState.resumed;
+    final visible =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
     ref.read(dashboardProvider.notifier).onAppLifecycleChanged(state);
     ref.read(processManagerProvider.notifier).setAppVisible(visible);
   }

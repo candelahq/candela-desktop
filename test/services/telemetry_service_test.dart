@@ -73,6 +73,7 @@ class MockConnectApi extends ConnectApiService {
   final ConnectException? throwOnDashboardData;
   String? capturedAuthToken;
   String? capturedEnvironment;
+  bool disposed = false;
 
   MockConnectApi({
     this.summaryResponse,
@@ -119,6 +120,12 @@ class MockConnectApi extends ConnectApiService {
     }
 
     return resp;
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    super.dispose();
   }
 
   @override
@@ -1057,6 +1064,52 @@ void main() {
 
       await svc.fetch(TokenTimeRange.h24, userScope: UserScope.personal);
       expect(mock.capturedEnvironment, isNull);
+      svc.dispose();
+    });
+  });
+
+  group('TelemetryService — ConnectApiService lifecycle & isolate JSON', () {
+    test('reuses ConnectApiService across fetches and disposes it', () async {
+      int factoryCalls = 0;
+      final mock = MockConnectApi();
+      final svc = TelemetryService(
+        port: 8181,
+        remoteUrl: 'https://candela.example.com',
+        connectApiFactory: (baseUrl, token) {
+          factoryCalls++;
+          return mock;
+        },
+      );
+
+      await svc.fetch(TokenTimeRange.h24);
+      await svc.fetch(TokenTimeRange.d7);
+
+      expect(factoryCalls, 1);
+      expect(mock.disposed, isFalse);
+
+      svc.dispose();
+      expect(mock.disposed, isTrue);
+    });
+
+    test('parses local payloads > 8 KiB via background isolate', () async {
+      final spans = List.generate(
+        80,
+        (i) => _spanJson(
+          model: 'model-$i',
+          inputTokens: 100 + i,
+          outputTokens: 50,
+          costUsd: 0.01,
+        ),
+      );
+      final encoded = jsonEncode({'spans': spans});
+      expect(encoded.length, greaterThan(8192));
+
+      final svc = _localSvc(_mockClient(encoded));
+      final result = await svc.fetch(TokenTimeRange.d7);
+
+      expect(result, isNotNull);
+      expect(result!.spans.length, 80);
+      expect(result.summary?.totalCalls, 80);
       svc.dispose();
     });
   });

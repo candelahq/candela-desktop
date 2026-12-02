@@ -30,45 +30,59 @@ class TodayScreen extends ConsumerStatefulWidget {
 class _TodayScreenState extends ConsumerState<TodayScreen> {
   String? _selectedModel;
 
+  // Cached per-(result, selectedModel, utcDayKey) so widget rebuilds do not
+  // re-filter and re-aggregate all spans twice on every frame.
+  TelemetryResult? _cachedResult;
+  String? _cachedSelectedModel;
+  int? _cachedUtcDayKey;
+  UsageSummary? _cachedTodaySummary;
+  List<ModelBreakdown> _cachedTodayModels = const [];
+  List<String> _cachedUniqueModels = const [];
+
   void _setSelectedModel(String? model) {
     setState(() => _selectedModel = model);
   }
 
-  /// Build a today-scoped summary by filtering the shared notifier's spans
-  /// to today's UTC window.
-  UsageSummary? _buildTodaySummary(DashboardState state) {
-    final result = state.result;
-    if (result == null || !result.hasData) return null;
-
-    // Filter spans to today's UTC window.
-    final todayRange = TokenTimeRange.todayUtc;
-    final cutoff = todayRange.startFrom(DateTime.now());
-    var spans = result.spans.where((s) => s.timestamp.isAfter(cutoff)).toList();
-
-    // Apply model filter if active.
-    if (_selectedModel != null) {
-      spans = spans.where((s) => s.model == _selectedModel).toList();
+  void _syncTodayCache(DashboardState state) {
+    final now = DateTime.now();
+    final nowUtc = now.toUtc();
+    final utcDayKey = nowUtc.year * 10000 + nowUtc.month * 100 + nowUtc.day;
+    if (identical(_cachedResult, state.result) &&
+        _cachedSelectedModel == _selectedModel &&
+        _cachedUtcDayKey == utcDayKey) {
+      return;
     }
 
-    if (spans.isEmpty) return null;
-    return buildSummaryFromSpans(spans);
-  }
+    _cachedResult = state.result;
+    _cachedSelectedModel = _selectedModel;
+    _cachedUtcDayKey = utcDayKey;
 
-  /// Build today-scoped model breakdowns from today-filtered spans.
-  /// This ensures "Top Models Today" actually shows today's data,
-  /// not the 7-day window from the shared DashboardNotifier.
-  List<ModelBreakdown> _buildTodayModels(DashboardState state) {
     final result = state.result;
-    if (result == null || !result.hasData) return [];
+    if (result == null || !result.hasData) {
+      _cachedTodaySummary = null;
+      _cachedTodayModels = const [];
+      _cachedUniqueModels =
+          result?.models.map((m) => m.model).toSet().toList() ?? const [];
+      return;
+    }
 
-    final todayRange = TokenTimeRange.todayUtc;
-    final cutoff = todayRange.startFrom(DateTime.now());
-    final spans = result.spans
+    final cutoff = TokenTimeRange.todayUtc.startFrom(now);
+    final todaySpans = result.spans
         .where((s) => s.timestamp.isAfter(cutoff))
         .toList();
-    if (spans.isEmpty) return [];
 
-    return buildModelBreakdownFromSpans(spans);
+    _cachedTodayModels = todaySpans.isEmpty
+        ? const []
+        : buildModelBreakdownFromSpans(todaySpans);
+
+    final summarySpans = _selectedModel == null
+        ? todaySpans
+        : todaySpans.where((s) => s.model == _selectedModel).toList();
+    _cachedTodaySummary = summarySpans.isEmpty
+        ? null
+        : buildSummaryFromSpans(summarySpans);
+
+    _cachedUniqueModels = result.models.map((m) => m.model).toSet().toList();
   }
 
   String? _errorMessage(DashboardState state) {
@@ -95,14 +109,14 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     final state = ref.watch(dashboardProvider);
     final notifier = ref.read(dashboardProvider.notifier);
     final config = ref.watch(configProvider).value;
-    final summary = _buildTodaySummary(state);
+    _syncTodayCache(state);
+    final summary = _cachedTodaySummary;
     final error = _errorMessage(state);
-    final todayModels = _buildTodayModels(state);
+    final todayModels = _cachedTodayModels;
     final cacheTtl = config?.vertexAI?.cachingEnabled == true
         ? config?.vertexAI?.cacheTTL
         : null;
-    final uniqueModels =
-        state.result?.models.map((m) => m.model).toSet().toList() ?? [];
+    final uniqueModels = _cachedUniqueModels;
 
     return Scaffold(
       backgroundColor: CandelaColors.bgPrimary,

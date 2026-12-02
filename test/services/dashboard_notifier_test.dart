@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:candela_desktop/services/adc_service.dart';
 import 'package:candela_desktop/services/candela_auth_service.dart';
 import 'package:candela_desktop/services/dashboard_notifier.dart';
@@ -1004,6 +1008,170 @@ void main() {
       final notifier = DashboardController();
       expect(notifier.buildFilteredSummary(null), isNull);
       notifier.dispose();
+    });
+  });
+
+  group('DashboardController — cold-start retry', () {
+    test('retries up to maxColdStartRetries times on unreachable', () async {
+      var attempts = 0;
+      final telemetry = TelemetryService(
+        port: 8181,
+        httpClient: MockClient((_) async {
+          attempts++;
+          return http.Response('Service unavailable', 503);
+        }),
+      );
+      final notifier = DashboardController(
+        telemetry: telemetry,
+        retryDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(notifier.dispose);
+
+      await notifier.fetch();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+
+      expect(attempts, 1 + DashboardController.maxColdStartRetries);
+    });
+
+    test('stops retrying once a fetch succeeds', () async {
+      var attempts = 0;
+      final telemetry = TelemetryService(
+        port: 8181,
+        httpClient: MockClient((_) async {
+          attempts++;
+          if (attempts < 3) {
+            return http.Response('Booting', 503);
+          }
+          return http.Response('{"spans":[]}', 200);
+        }),
+      );
+      final notifier = DashboardController(
+        telemetry: telemetry,
+        retryDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(notifier.dispose);
+
+      await notifier.fetch();
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+
+      expect(attempts, 3);
+      expect(notifier.state.error, isNull);
+    });
+
+    test('dispose cancels pending cold-start retry', () async {
+      var attempts = 0;
+      final telemetry = TelemetryService(
+        port: 8181,
+        httpClient: MockClient((_) async {
+          attempts++;
+          return http.Response('Booting', 503);
+        }),
+      );
+      final notifier = DashboardController(
+        telemetry: telemetry,
+        retryDelay: const Duration(milliseconds: 30),
+      );
+
+      await notifier.fetch();
+      notifier.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(attempts, 1);
+    });
+  });
+
+  group('DashboardController — overlapping request ordering', () {
+    String spanPayload(String model) => jsonEncode({
+      'spans': [
+        {
+          'span_id': 'span-$model',
+          'trace_id': 'trace-$model',
+          'model': model,
+          'provider': 'openai',
+          'input_tokens': 10,
+          'output_tokens': 5,
+          'total_tokens': 15,
+          'cost_usd': 0.01,
+          'duration_ms': 100,
+          'status': 'ok',
+          'timestamp': DateTime.now().toUtc().toIso8601String(),
+          'name': 'chat',
+        },
+      ],
+    });
+
+    test(
+      'discards stale personal-scope response after switching to global',
+      () async {
+        final completers = <Completer<http.Response>>[
+          Completer<http.Response>(),
+          Completer<http.Response>(),
+        ];
+        var reqIdx = 0;
+        final telemetry = TelemetryService(
+          port: 8181,
+          httpClient: MockClient((_) {
+            final idx = reqIdx++;
+            return completers[idx].future;
+          }),
+        );
+        final notifier = DashboardController(telemetry: telemetry);
+        addTearDown(notifier.dispose);
+
+        final personalFetch = notifier.fetch();
+        await Future<void>.delayed(Duration.zero);
+        final globalFetch = notifier.setUserScope(UserScope.global);
+        await Future<void>.delayed(Duration.zero);
+
+        // Stale personal fetch returns while global fetch is still in flight.
+        completers[0].complete(
+          http.Response(spanPayload('personal-model'), 200),
+        );
+        await personalFetch;
+        expect(notifier.state.userScope, UserScope.global);
+        expect(notifier.state.loading, isTrue);
+        expect(notifier.state.result, isNull);
+
+        completers[1].complete(http.Response(spanPayload('global-model'), 200));
+        await globalFetch;
+        expect(notifier.state.loading, isFalse);
+        expect(notifier.state.spans.map((s) => s.model), ['global-model']);
+      },
+    );
+
+    test('discards stale range response after switching range', () async {
+      final completers = <Completer<http.Response>>[
+        Completer<http.Response>(),
+        Completer<http.Response>(),
+      ];
+      var reqIdx = 0;
+      final telemetry = TelemetryService(
+        port: 8181,
+        httpClient: MockClient((_) {
+          final idx = reqIdx++;
+          return completers[idx].future;
+        }),
+      );
+      final notifier = DashboardController(telemetry: telemetry);
+      addTearDown(notifier.dispose);
+
+      final d7Fetch = notifier.fetch();
+      await Future<void>.delayed(Duration.zero);
+      final d30Fetch = notifier.setRange(TokenTimeRange.d30);
+      await Future<void>.delayed(Duration.zero);
+
+      // Complete newer range first, then let stale 7d request finish later.
+      completers[1].complete(http.Response(spanPayload('d30-model'), 200));
+      await d30Fetch;
+      expect(notifier.state.range, TokenTimeRange.d30);
+      expect(notifier.state.loading, isFalse);
+      expect(notifier.state.spans.map((s) => s.model), ['d30-model']);
+
+      completers[0].complete(http.Response('Service unavailable', 503));
+      await d7Fetch;
+      expect(notifier.state.range, TokenTimeRange.d30);
+      expect(notifier.state.error, isNull);
+      expect(notifier.state.spans.map((s) => s.model), ['d30-model']);
     });
   });
 }

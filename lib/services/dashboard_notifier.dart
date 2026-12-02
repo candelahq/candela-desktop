@@ -80,6 +80,7 @@ class DashboardController {
   TelemetryService? _telemetry;
   final CandelaAuthService _candelaAuth;
   Timer? _refreshTimer;
+  Timer? _retryTimer;
 
   /// Callback invoked whenever [state] changes. Set by the provider to
   /// bridge state updates into the Riverpod graph.
@@ -90,8 +91,23 @@ class DashboardController {
   /// by the timer tick doesn't skip (60s tick – 50s TTL = 10s margin).
   final Duration cacheTtl;
 
-  /// Timestamp of the last successful fetch (UTC).
+  /// Delay between cold-start retries when the proxy is still booting.
+  final Duration retryDelay;
+
+  static const int maxColdStartRetries = 5;
+
+  /// Timestamp of the last completed fetch (UTC), used for [cacheTtl].
   DateTime? _lastFetchAt;
+
+  /// True once at least one fetch has completed without error, disabling
+  /// cold-start rapid retries.
+  bool _hasSucceeded = false;
+
+  int _coldStartRetries = 0;
+
+  /// Monotonically incremented on each fetch or parameter change so stale
+  /// in-flight responses are discarded instead of overwriting newer state.
+  int _fetchGeneration = 0;
 
   /// Whether the app is currently in the foreground.
   bool _appVisible = true;
@@ -114,6 +130,7 @@ class DashboardController {
     this._telemetry,
     CandelaAuthService? candelaAuth,
     this.cacheTtl = const Duration(seconds: 50),
+    this.retryDelay = const Duration(seconds: 2),
   }) : _candelaAuth = candelaAuth ?? CandelaAuthService();
 
   // ── Configuration ─────────────────────────────────────────────────────────
@@ -132,6 +149,11 @@ class DashboardController {
         config.mode == CandelaMode.team &&
         config.remote != null &&
         config.remote!.isNotEmpty;
+
+    _fetchGeneration++;
+    _coldStartRetries = 0;
+    _retryTimer?.cancel();
+    _retryTimer = null;
 
     if (isTeam) {
       // Route through the local proxy — no auth needed.
@@ -184,9 +206,14 @@ class DashboardController {
       debugPrint('[DashboardController] app resumed → immediate fetch');
       // Invalidate cache so we always get fresh data on resume.
       _lastFetchAt = null;
+      _coldStartRetries = 0;
+      _retryTimer?.cancel();
+      _retryTimer = null;
       fetch();
     } else if (!_appVisible && wasVisible) {
       debugPrint('[DashboardController] app backgrounded → pausing polls');
+      _retryTimer?.cancel();
+      _retryTimer = null;
     }
   }
 
@@ -197,26 +224,68 @@ class DashboardController {
   /// This is the single entry point for all data loading — no screen should
   /// call [TelemetryService.fetch] directly.
   Future<void> fetch() async {
-    if (_telemetry == null) return;
+    if (_telemetry == null || _disposed) return;
+
+    final requestId = ++_fetchGeneration;
+    final requestRange = state.range;
+    final requestScope = state.userScope;
 
     state = state.copyWith(loading: true, clearError: true);
 
     try {
       final result = await _telemetry!.fetch(
-        state.range,
-        userScope: state.userScope,
+        requestRange,
+        userScope: requestScope,
       );
+      if (_disposed ||
+          requestId != _fetchGeneration ||
+          requestRange != state.range ||
+          requestScope != state.userScope) {
+        return;
+      }
       _lastFetchAt = DateTime.now().toUtc();
+      if (result == null || result.error == TelemetryErrorKind.unreachable) {
+        _scheduleColdStartRetry();
+      } else {
+        _hasSucceeded = true;
+        _coldStartRetries = 0;
+        _retryTimer?.cancel();
+        _retryTimer = null;
+      }
       state = state.copyWith(result: result, loading: false, clearError: true);
     } catch (e) {
+      if (_disposed ||
+          requestId != _fetchGeneration ||
+          requestRange != state.range ||
+          requestScope != state.userScope) {
+        return;
+      }
+      _scheduleColdStartRetry();
       state = state.copyWith(loading: false, errorMessage: e.toString());
     }
+  }
+
+  void _scheduleColdStartRetry() {
+    if (_disposed || !_appVisible || _hasSucceeded) return;
+    if (_coldStartRetries >= maxColdStartRetries) return;
+    _coldStartRetries++;
+    _retryTimer?.cancel();
+    _retryTimer = Timer(retryDelay, () {
+      _retryTimer = null;
+      if (!_disposed && _appVisible) {
+        fetch();
+      }
+    });
   }
 
   /// Switch time range, invalidate cache, and re-fetch.
   Future<void> setRange(TokenTimeRange range) async {
     state = state.copyWith(range: range);
     _lastFetchAt = null; // Invalidate cache — new range needs fresh data.
+    _fetchGeneration++;
+    _coldStartRetries = 0;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     await fetch();
   }
 
@@ -224,6 +293,10 @@ class DashboardController {
   Future<void> setUserScope(UserScope scope) async {
     state = state.copyWith(userScope: scope);
     _lastFetchAt = null;
+    _fetchGeneration++;
+    _coldStartRetries = 0;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     await fetch();
   }
 
@@ -255,6 +328,7 @@ class DashboardController {
   void dispose() {
     _disposed = true;
     _refreshTimer?.cancel();
+    _retryTimer?.cancel();
     _telemetry?.dispose();
   }
 }

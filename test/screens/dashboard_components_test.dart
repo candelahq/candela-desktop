@@ -629,14 +629,94 @@ void main() {
         expect(fakeNotifSvc.evaluatedBudgets, [budget]);
       },
     );
+
+    testWidgets(
+      'retries failed budget evaluation on subsequent rebuild and stops after success',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var attempts = 0;
+        final fakeNotifSvc = _TrackingBudgetNotificationService(
+          shouldFail: () {
+            attempts++;
+            return attempts == 1;
+          },
+        );
+        DashboardScreen.setNotificationServiceForTest(fakeNotifSvc);
+        addTearDown(() => DashboardScreen.setNotificationServiceForTest(null));
+
+        final budget = BudgetInfo(
+          limitUsd: 10.0,
+          spentUsd: 8.5,
+          tokensUsed: 1000,
+          period: BudgetPeriodKind.daily,
+          periodEnd: DateTime.utc(2026, 12, 3),
+        );
+        final result = TelemetryResult(
+          summary: _summary(calls: 5, cost: 0.1),
+          models: const [],
+          spans: const [],
+          isTeamMode: false,
+          budget: budget,
+        );
+        final fakeNotifier = _FakeDashboardNotifier(
+          DashboardState(result: result, range: TokenTimeRange.d7),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              configProvider.overrideWithValue(
+                const AsyncValue.data(CandelaConfig(path: '/tmp/test')),
+              ),
+              dashboardProvider.overrideWith(() => fakeNotifier),
+            ],
+            child: const MaterialApp(home: DashboardScreen()),
+          ),
+        );
+        await tester.pump();
+
+        // First evaluation failed; it should not be recorded as succeeded.
+        expect(attempts, 1);
+        expect(fakeNotifSvc.evaluatedBudgets, isEmpty);
+
+        // Next rebuild with the same result retries evaluation and succeeds.
+        fakeNotifier.emit(
+          DashboardState(
+            result: result,
+            loading: true,
+            range: TokenTimeRange.d7,
+          ),
+        );
+        await tester.pump();
+        expect(attempts, 2);
+        expect(fakeNotifSvc.evaluatedBudgets, [budget]);
+
+        // Subsequent rebuilds do not re-evaluate once evaluation succeeded.
+        fakeNotifier.emit(
+          DashboardState(
+            result: result,
+            loading: false,
+            range: TokenTimeRange.d7,
+          ),
+        );
+        await tester.pump();
+        expect(attempts, 2);
+        expect(fakeNotifSvc.evaluatedBudgets, [budget]);
+      },
+    );
   });
 }
 
 class _TrackingBudgetNotificationService extends BudgetNotificationService {
   final List<BudgetInfo> evaluatedBudgets = [];
   final Future<void>? _initFuture;
+  final bool Function()? _shouldFail;
 
-  _TrackingBudgetNotificationService({this._initFuture});
+  _TrackingBudgetNotificationService({this._initFuture, this._shouldFail});
 
   @override
   Future<void> init() async {
@@ -647,6 +727,9 @@ class _TrackingBudgetNotificationService extends BudgetNotificationService {
 
   @override
   Future<void> evaluate(BudgetInfo budget) async {
+    if (_shouldFail?.call() ?? false) {
+      throw StateError('transient notification error');
+    }
     evaluatedBudgets.add(budget);
   }
 }

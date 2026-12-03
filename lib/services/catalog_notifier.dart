@@ -240,15 +240,21 @@ class CatalogController {
         DeleteModelCatalogEntryRequest(provider: provider, modelId: modelId),
       );
       if (_disposed) return;
-      if (requestClientGeneration != _clientGeneration) {
-        await _reconcileIfSameCatalog(requestCatalogIdentity);
+      final reconfigured = requestClientGeneration != _clientGeneration;
+      if (reconfigured &&
+          (requestCatalogIdentity == null ||
+              requestCatalogIdentity != _catalogIdentity)) {
         return;
       }
-      // Remove from local state and clear any previous error.
+      // Remove from local state before reconciling so a failed follow-up
+      // fetch cannot leave the deleted entry displayed.
       final updated = state.models
           .where((m) => !(m.provider == provider && m.modelId == modelId))
           .toList();
       state = state.copyWith(models: updated, clearError: true);
+      if (reconfigured) {
+        await fetch();
+      }
     } catch (e) {
       if (_disposed || requestClientGeneration != _clientGeneration) return;
       debugPrint('[CatalogController] deleteEntry error: $e');

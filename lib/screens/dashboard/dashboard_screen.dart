@@ -83,6 +83,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   UsageSummary? _cachedSummary;
   List<String> _cachedUniqueModels = const [];
   TelemetryResult? _lastEvaluatedBudgetResult;
+  TelemetryResult? _pendingBudgetResult;
 
   // Static so the notification service (and its de-duplication state) survives
   // widget tree rebuilds and navigation away from/back to the dashboard.
@@ -131,11 +132,30 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   void _maybeEvaluateBudget(TelemetryResult? result) {
     if (!_notifInitialized) return;
     final budget = result?.budget;
-    if (budget == null || identical(_lastEvaluatedBudgetResult, result)) {
+    if (budget == null ||
+        identical(_lastEvaluatedBudgetResult, result) ||
+        identical(_pendingBudgetResult, result)) {
       return;
     }
-    _lastEvaluatedBudgetResult = result;
-    unawaited(_notifSvc.evaluate(budget));
+    _pendingBudgetResult = result;
+    unawaited(
+      _notifSvc
+          .evaluate(budget)
+          .then((_) {
+            if (identical(_pendingBudgetResult, result)) {
+              _pendingBudgetResult = null;
+            }
+            if (mounted) {
+              _lastEvaluatedBudgetResult = result;
+            }
+          })
+          .catchError((Object e) {
+            if (identical(_pendingBudgetResult, result)) {
+              _pendingBudgetResult = null;
+            }
+            debugPrint('[DashboardScreen] budget evaluation failed: $e');
+          }),
+    );
   }
 
   @override

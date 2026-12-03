@@ -777,5 +777,51 @@ void main() {
       expect(controller.state.models.single.modelId, 'gpt-4o');
       controller.dispose();
     });
+
+    test('same-catalog configure removes deleted entry even if reconciliation fetch fails', () async {
+      final deleteCompleter = Completer<DeleteModelCatalogEntryResponse>();
+      var clientIndex = 0;
+
+      final controller = CatalogController(
+        httpClientFactory: _TrackingHttpClient.new,
+        clientFactory: (_, _) {
+          final idx = clientIndex++;
+          return ModelCatalogServiceClient(
+            _FakeTransport((spec, input) {
+              if (idx == 0 && input is DeleteModelCatalogEntryRequest) {
+                return deleteCompleter.future;
+              }
+              if (idx == 1 && input is ListModelCatalogRequest) {
+                return Future<Object>.error(Exception('reconcile failed'));
+              }
+              throw StateError('Unexpected RPC $input on client $idx');
+            }),
+          );
+        },
+      );
+
+      const config = CandelaConfig(
+        path: '/tmp/test',
+        mode: CandelaMode.solo,
+        port: 8181,
+      );
+      controller.configure(config);
+      controller.state = CatalogState(
+        models: [
+          _entry(modelId: 'gpt-4o', provider: 'openai'),
+          _entry(modelId: 'claude-sonnet', provider: 'anthropic'),
+        ],
+      );
+
+      final pendingDelete = controller.deleteEntry('openai', 'gpt-4o');
+      controller.configure(config);
+
+      deleteCompleter.complete(DeleteModelCatalogEntryResponse());
+      await pendingDelete;
+
+      expect(controller.state.models.map((m) => m.modelId), ['claude-sonnet']);
+      expect(controller.state.error, contains('reconcile failed'));
+      controller.dispose();
+    });
   });
 }

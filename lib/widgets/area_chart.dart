@@ -61,14 +61,26 @@ class _CandelaAreaChartState extends State<CandelaAreaChart> {
             }),
             child: Stack(
               children: [
-                CustomPaint(
-                  painter: _AreaPainter(
-                    data: widget.data,
-                    color: widget.color,
-                    hoveredIndex: _hoveredIndex,
-                    formatValue: widget.formatValue,
+                RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _AreaChartBasePainter(
+                      data: widget.data,
+                      color: widget.color,
+                      formatValue: widget.formatValue,
+                    ),
+                    child: const SizedBox.expand(),
                   ),
-                  child: const SizedBox.expand(),
+                ),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: _AreaChartHoverPainter(
+                        data: widget.data,
+                        color: widget.color,
+                        hoveredIndex: _hoveredIndex,
+                      ),
+                    ),
+                  ),
                 ),
                 if (_hoveredIndex != null && _hoverPos != null)
                   _Tooltip(
@@ -106,20 +118,18 @@ class _CandelaAreaChartState extends State<CandelaAreaChart> {
   }
 }
 
-// ── Painter ─────────────────────────────────────────────────────────────────
+// ── Painters ────────────────────────────────────────────────────────────────
 
 const _padT = 8.0, _padB = 28.0, _padL = 56.0, _padR = 12.0;
 
-class _AreaPainter extends CustomPainter {
+class _AreaChartBasePainter extends CustomPainter {
   final List<TimeSeriesPoint> data;
   final Color color;
-  final int? hoveredIndex;
   final String Function(double) formatValue;
 
-  _AreaPainter({
+  _AreaChartBasePainter({
     required this.data,
     required this.color,
-    this.hoveredIndex,
     required this.formatValue,
   });
 
@@ -146,10 +156,7 @@ class _AreaPainter extends CustomPainter {
     final gridPaint = Paint()
       ..color = CandelaColors.border.withAlpha(128)
       ..strokeWidth = 1;
-    final labelStyle = const TextStyle(
-      color: CandelaColors.textMuted,
-      fontSize: 10,
-    );
+    const labelStyle = TextStyle(color: CandelaColors.textMuted, fontSize: 10);
 
     for (int i = 0; i <= tickCount; i++) {
       final val = (maxVal / tickCount) * i;
@@ -174,7 +181,7 @@ class _AreaPainter extends CustomPainter {
       tp.paint(canvas, Offset(pts[i].dx - tp.width / 2, _padT + chartH + 6));
     }
 
-    // Area fill.
+    // Area fill + line share the same smoothed path.
     final areaPaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
@@ -182,36 +189,20 @@ class _AreaPainter extends CustomPainter {
         colors: [color.withAlpha(76), color.withAlpha(5)],
       ).createShader(Rect.fromLTWH(_padL, _padT, chartW, chartH));
 
-    final areaPath = _buildSmoothedPath(pts)
+    final linePath = _buildSmoothedPath(pts);
+    final areaPath = Path.from(linePath)
       ..lineTo(pts.last.dx, _padT + chartH)
       ..lineTo(pts.first.dx, _padT + chartH)
       ..close();
     canvas.drawPath(areaPath, areaPaint);
 
-    // Line.
     final linePaint = Paint()
       ..color = color
       ..strokeWidth = 2
       ..style = PaintingStyle.stroke
       ..strokeJoin = StrokeJoin.round
       ..strokeCap = StrokeCap.round;
-    canvas.drawPath(_buildSmoothedPath(pts), linePaint);
-
-    // Hover indicator.
-    if (hoveredIndex != null && hoveredIndex! < pts.length) {
-      final hp = pts[hoveredIndex!];
-      final vlinePaint = Paint()
-        ..color = color.withAlpha(128)
-        ..strokeWidth = 1;
-      canvas.drawLine(
-        Offset(hp.dx, _padT),
-        Offset(hp.dx, _padT + chartH),
-        vlinePaint,
-      );
-
-      canvas.drawCircle(hp, 5, Paint()..color = CandelaColors.bgPrimary);
-      canvas.drawCircle(hp, 4, Paint()..color = color);
-    }
+    canvas.drawPath(linePath, linePaint);
   }
 
   /// Catmull-Rom-style smoothed cubic Bézier path.
@@ -250,11 +241,58 @@ class _AreaPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_AreaPainter old) =>
+  bool shouldRepaint(_AreaChartBasePainter old) =>
+      old.data != data || old.color != color || old.formatValue != formatValue;
+}
+
+class _AreaChartHoverPainter extends CustomPainter {
+  final List<TimeSeriesPoint> data;
+  final Color color;
+  final int? hoveredIndex;
+
+  _AreaChartHoverPainter({
+    required this.data,
+    required this.color,
+    this.hoveredIndex,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final idx = hoveredIndex;
+    if (idx == null || data.isEmpty || idx < 0 || idx >= data.length) return;
+
+    final chartW = size.width - _padL - _padR;
+    final chartH = size.height - _padT - _padB;
+    if (chartW <= 0 || chartH <= 0) return;
+
+    var maxVal = data.first.value;
+    for (var i = 1; i < data.length; i++) {
+      if (data[i].value > maxVal) maxVal = data[i].value;
+    }
+    if (maxVal <= 0) return;
+
+    final x = _padL + (idx / math.max(data.length - 1, 1)) * chartW;
+    final y = _padT + chartH - (data[idx].value / maxVal) * chartH;
+    final hp = Offset(x, y);
+
+    final vlinePaint = Paint()
+      ..color = color.withAlpha(128)
+      ..strokeWidth = 1;
+    canvas.drawLine(
+      Offset(hp.dx, _padT),
+      Offset(hp.dx, _padT + chartH),
+      vlinePaint,
+    );
+
+    canvas.drawCircle(hp, 5, Paint()..color = CandelaColors.bgPrimary);
+    canvas.drawCircle(hp, 4, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_AreaChartHoverPainter old) =>
       old.data != data ||
       old.color != color ||
-      old.hoveredIndex != hoveredIndex ||
-      old.formatValue != formatValue;
+      old.hoveredIndex != hoveredIndex;
 }
 
 // ── Tooltip overlay ──────────────────────────────────────────────────────────

@@ -1,3 +1,5 @@
+import 'dart:io' as io;
+
 import 'package:flutter/foundation.dart';
 
 import '../gen/candela/types/model_catalog.pb.dart';
@@ -53,13 +55,23 @@ class CatalogState {
 /// - Exposes an immutable [CatalogState] and bridges changes to Riverpod
 ///   via [onStateChanged].
 class CatalogController {
+  final io.HttpClient Function() _httpClientFactory;
+  final ModelCatalogServiceClient Function(
+    String baseUrl,
+    io.HttpClient client,
+  )?
+  _clientFactory;
+  io.HttpClient? _ownedHttpClient;
   ModelCatalogServiceClient? _client;
+  String? _catalogIdentity;
 
   /// Callback invoked whenever [state] changes. Set by the provider to
   /// bridge state updates into the Riverpod graph.
   void Function(CatalogState)? onStateChanged;
 
   bool _disposed = false;
+  int _fetchGeneration = 0;
+  int _clientGeneration = 0;
 
   CatalogState _state = const CatalogState(loading: true);
   CatalogState get state => _state;
@@ -69,7 +81,18 @@ class CatalogController {
     onStateChanged?.call(newState);
   }
 
-  CatalogController();
+  CatalogController({
+    io.HttpClient Function()? httpClientFactory,
+    @visibleForTesting this._clientFactory,
+  }) : _httpClientFactory = httpClientFactory ?? io.HttpClient.new;
+
+  @visibleForTesting
+  CatalogController.withClient(this._client, {this._catalogIdentity})
+    : _httpClientFactory = io.HttpClient.new,
+      _clientFactory = null;
+
+  static String _identityFor(CandelaConfig config) =>
+      '${config.mode.name}|${config.remote ?? ''}|${config.port}';
 
   // ── Configuration ─────────────────────────────────────────────────────────
 
@@ -78,14 +101,25 @@ class CatalogController {
   /// In team mode the transport routes through the local proxy
   /// (`localhost:{port}`) which handles IAP auth automatically.
   void configure(CandelaConfig config) {
+    if (_disposed) return;
+    _ownedHttpClient?.close();
+    _ownedHttpClient = null;
+    _fetchGeneration++;
+    _clientGeneration++;
+    _catalogIdentity = _identityFor(config);
+
     // In both team and solo mode, requests route through the local proxy.
     // In team mode the proxy's catch-all forwards to the remote backend
     // with IAP + auth headers injected automatically.
     final baseUrl = 'http://localhost:${config.port}';
+    final httpClient = _httpClientFactory();
+    _ownedHttpClient = httpClient;
 
-    _client = ModelCatalogServiceClient(
-      createCandelaTransport(baseUrl: baseUrl),
-    );
+    _client =
+        _clientFactory?.call(baseUrl, httpClient) ??
+        ModelCatalogServiceClient(
+          createCandelaTransport(baseUrl: baseUrl, httpClient: httpClient),
+        );
   }
 
   // ── Fetch ─────────────────────────────────────────────────────────────────
@@ -93,14 +127,17 @@ class CatalogController {
   /// Fetch the full model catalog. Always requests disabled entries so the
   /// admin toggle works; the server filters for non-admin callers.
   Future<void> fetch() async {
-    if (_client == null) return;
+    final client = _client;
+    if (client == null || _disposed) return;
 
+    final requestId = ++_fetchGeneration;
     state = state.copyWith(loading: true, clearError: true);
 
     try {
-      final resp = await _client!.listModelCatalog(
+      final resp = await client.listModelCatalog(
         ListModelCatalogRequest(includeDisabled: true),
       );
+      if (_disposed || requestId != _fetchGeneration) return;
       state = state.copyWith(
         models: List<ModelCatalogEntry>.from(resp.models),
         adminEditable: resp.adminEditable,
@@ -109,12 +146,20 @@ class CatalogController {
         clearError: true,
       );
     } catch (e) {
+      if (_disposed || requestId != _fetchGeneration) return;
       debugPrint('[CatalogController] fetch error: $e');
       state = state.copyWith(loading: false, error: e.toString());
     }
   }
 
   // ── Mutations ─────────────────────────────────────────────────────────────
+
+  Future<void> _reconcileIfSameCatalog(String? requestCatalogIdentity) async {
+    if (requestCatalogIdentity != null &&
+        requestCatalogIdentity == _catalogIdentity) {
+      await fetch();
+    }
+  }
 
   /// Toggle the `enabled` flag on a single catalog entry.
   ///
@@ -124,7 +169,11 @@ class CatalogController {
     String modelId,
     bool enabled,
   ) async {
-    if (_client == null) return;
+    final client = _client;
+    if (client == null || _disposed) return;
+
+    final requestClientGeneration = _clientGeneration;
+    final requestCatalogIdentity = _catalogIdentity;
 
     // Optimistic update.
     final updatedModels = state.models.map((m) {
@@ -152,7 +201,7 @@ class CatalogController {
     state = state.copyWith(models: updatedModels, clearError: true);
 
     try {
-      await _client!.updateModelCatalogEntry(
+      await client.updateModelCatalogEntry(
         UpdateModelCatalogEntryRequest(
           entry: ModelCatalogEntry(
             provider: provider,
@@ -162,7 +211,16 @@ class CatalogController {
           updateMask: FieldMask(paths: ['enabled']),
         ),
       );
+      if (_disposed) return;
+      if (requestClientGeneration != _clientGeneration) {
+        await _reconcileIfSameCatalog(requestCatalogIdentity);
+      }
     } catch (e) {
+      if (_disposed) return;
+      if (requestClientGeneration != _clientGeneration) {
+        await _reconcileIfSameCatalog(requestCatalogIdentity);
+        return;
+      }
       debugPrint('[CatalogController] toggleEnabled error: $e');
       // Revert optimistic update.
       await fetch();
@@ -171,18 +229,34 @@ class CatalogController {
 
   /// Hard-delete a catalog entry.
   Future<void> deleteEntry(String provider, String modelId) async {
-    if (_client == null) return;
+    final client = _client;
+    if (client == null || _disposed) return;
+
+    final requestClientGeneration = _clientGeneration;
+    final requestCatalogIdentity = _catalogIdentity;
 
     try {
-      await _client!.deleteModelCatalogEntry(
+      await client.deleteModelCatalogEntry(
         DeleteModelCatalogEntryRequest(provider: provider, modelId: modelId),
       );
-      // Remove from local state and clear any previous error.
+      if (_disposed) return;
+      final reconfigured = requestClientGeneration != _clientGeneration;
+      if (reconfigured &&
+          (requestCatalogIdentity == null ||
+              requestCatalogIdentity != _catalogIdentity)) {
+        return;
+      }
+      // Remove from local state before reconciling so a failed follow-up
+      // fetch cannot leave the deleted entry displayed.
       final updated = state.models
           .where((m) => !(m.provider == provider && m.modelId == modelId))
           .toList();
       state = state.copyWith(models: updated, clearError: true);
+      if (reconfigured) {
+        await fetch();
+      }
     } catch (e) {
+      if (_disposed || requestClientGeneration != _clientGeneration) return;
       debugPrint('[CatalogController] deleteEntry error: $e');
       state = state.copyWith(error: 'Failed to delete $modelId: $e');
     }
@@ -196,5 +270,9 @@ class CatalogController {
   /// Release resources.
   void dispose() {
     _disposed = true;
+    _fetchGeneration++;
+    _clientGeneration++;
+    _ownedHttpClient?.close();
+    _ownedHttpClient = null;
   }
 }

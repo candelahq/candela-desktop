@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -666,6 +667,45 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 110));
       expect(healthRequests, greaterThanOrEqualTo(2));
     });
+
+    test(
+      'disposing container during in-flight health check does not throw',
+      () async {
+        final container = ProviderContainer();
+        final notifier = container.read(processManagerProvider.notifier);
+
+        var probeCount = 0;
+        final pendingHealthResponse = Completer<http.Response>();
+        notifier.setRunner(const _NoopProcessRunner());
+        notifier.setHealthPollInterval(const Duration(hours: 1));
+        notifier.setHttpClient(
+          MockClient((req) {
+            if (req.url.path == '/_local/api/traces' &&
+                req.url.queryParameters['limit'] == '1') {
+              probeCount++;
+              if (probeCount == 1) {
+                return Future.value(http.Response('{"spans":[]}', 200));
+              }
+              return pendingHealthResponse.future;
+            }
+            return Future.value(http.Response('Not found', 404));
+          }),
+        );
+
+        notifier.configure(providerNames: []);
+        await notifier.detectRunning();
+
+        final inFlightRefresh = notifier.refreshHealthChecks();
+        await Future<void>.delayed(Duration.zero);
+        expect(probeCount, 2);
+
+        // Dispose container before the second probe resolves.
+        container.dispose();
+        pendingHealthResponse.complete(http.Response('{"spans":[]}', 200));
+        await inFlightRefresh;
+        await Future<void>.delayed(Duration.zero);
+      },
+    );
   });
 }
 

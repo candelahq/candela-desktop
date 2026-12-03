@@ -119,6 +119,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   final Map<String, Timer> _healthTimers = {};
   http.Client _client = http.Client();
   bool _appVisible = true;
+  bool _disposed = false;
   Duration _healthPollInterval = const Duration(seconds: 10);
 
   /// Internal mutable ring buffers for log accumulation.
@@ -158,6 +159,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   /// Pause periodic health probes when the app is hidden/minimized to tray,
   /// and trigger an immediate refresh when returning to the foreground.
   void setAppVisible(bool visible) {
+    if (_disposed || !ref.mounted) return;
     final wasVisible = _appVisible;
     _appVisible = visible;
     if (visible && !wasVisible) {
@@ -167,6 +169,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
 
   /// Run one health-check pass for every process currently running or in error.
   Future<void> refreshHealthChecks() async {
+    if (_disposed || !ref.mounted) return;
     await Future.wait([
       for (final p in state.processes)
         if (p.state == ProcessState.running || p.state == ProcessState.error)
@@ -656,6 +659,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   }
 
   Future<void> _checkHealthOnce(String name) async {
+    if (_disposed || !ref.mounted) return;
     final p = state.get(name);
     if (p == null) return;
     // Only poll processes that are running or in recoverable error.
@@ -664,6 +668,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
     }
 
     final healthy = await _isHealthy(name);
+    if (_disposed || !ref.mounted) return;
 
     // Re-fetch state after the async gap — the snapshot `p` is stale.
     final current = state.get(name);
@@ -689,9 +694,10 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   }
 
   void _startHealthPolling(String name) {
+    if (_disposed || !ref.mounted) return;
     _healthTimers[name]?.cancel();
     _healthTimers[name] = Timer.periodic(_healthPollInterval, (_) async {
-      if (!_appVisible) return;
+      if (_disposed || !ref.mounted || !_appVisible) return;
       await _checkHealthOnce(name);
     });
   }
@@ -773,9 +779,11 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   }
 
   void _cleanup() {
+    _disposed = true;
     for (final t in _healthTimers.values) {
       t.cancel();
     }
+    _healthTimers.clear();
     // Kill any processes we started to prevent orphans.
     for (final handle in _handles.values) {
       _killProcess(handle);

@@ -538,7 +538,7 @@ void main() {
     testWidgets(
       '_UsageDetail renders input-only pricing without crashing when output price is null',
       (tester) async {
-        tester.view.physicalSize = const Size(2200, 900);
+        tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);

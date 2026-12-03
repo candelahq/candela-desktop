@@ -28,10 +28,10 @@ cask "candela-desktop" do
   # provenance so Gatekeeper doesn't block Finder launches.
   # macOS Sequoia protects com.apple.provenance; sudo is required.
   # Remove this block once proper Developer ID signing is in place.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-cr", "#{appdir}/Candela.app"],
-                   sudo: true
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args: ["-cr", "{{appdir}}/Candela.app"],
+        sudo: true
   end
 
   zap trash: [

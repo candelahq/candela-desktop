@@ -421,13 +421,19 @@ class _CatalogTabState extends ConsumerState<_CatalogTab>
         onTap: () => _setSort(col),
         child: Row(
           children: [
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: active ? CandelaColors.accent : CandelaColors.textMuted,
-                letterSpacing: 0.4,
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: active
+                      ? CandelaColors.accent
+                      : CandelaColors.textMuted,
+                  letterSpacing: 0.4,
+                ),
               ),
             ),
             if (active) ...[
@@ -1346,6 +1352,8 @@ class _UsageTabState extends ConsumerState<_UsageTab>
               const Expanded(
                 child: Text(
                   'In \$/M',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -1357,6 +1365,8 @@ class _UsageTabState extends ConsumerState<_UsageTab>
               const Expanded(
                 child: Text(
                   'Out \$/M',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -1404,13 +1414,19 @@ class _UsageTabState extends ConsumerState<_UsageTab>
         onTap: () => _setSort(col),
         child: Row(
           children: [
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: active ? CandelaColors.accent : CandelaColors.textMuted,
-                letterSpacing: 0.4,
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: active
+                      ? CandelaColors.accent
+                      : CandelaColors.textMuted,
+                  letterSpacing: 0.4,
+                ),
               ),
             ),
             if (active) ...[

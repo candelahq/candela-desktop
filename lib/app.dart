@@ -302,7 +302,10 @@ class _AppShellState extends ConsumerState<AppShell>
                     children: List.generate(
                       8,
                       (i) => _visitedTabs.contains(i)
-                          ? _buildPage(i, proxyPort)
+                          ? TickerMode(
+                              enabled: i == _selectedIndex,
+                              child: _buildPage(i, proxyPort),
+                            )
                           : const SizedBox.shrink(),
                     ),
                   ),

@@ -18,7 +18,17 @@ import '../../widgets/cache_summary_strip.dart';
 
 /// Model catalog + usage screen with two tabs.
 class ModelsScreen extends ConsumerStatefulWidget {
-  const ModelsScreen({super.key});
+  @visibleForTesting
+  final http.Client Function()? httpClientFactory;
+
+  @visibleForTesting
+  final Duration inventoryRetryDelay;
+
+  const ModelsScreen({
+    super.key,
+    this.httpClientFactory,
+    this.inventoryRetryDelay = const Duration(seconds: 2),
+  });
 
   @override
   ConsumerState<ModelsScreen> createState() => _ModelsScreenState();
@@ -50,7 +60,13 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen>
           Expanded(
             child: TabBarView(
               controller: _tabController,
-              children: const [_CatalogTab(), _UsageTab()],
+              children: [
+                const _CatalogTab(),
+                _UsageTab(
+                  httpClientFactory: widget.httpClientFactory,
+                  inventoryRetryDelay: widget.inventoryRetryDelay,
+                ),
+              ],
             ),
           ),
         ],
@@ -807,17 +823,31 @@ enum _ModelFilter { all, used }
 enum _UsageSortCol { name, calls, tokens, cost, latency }
 
 class _UsageTab extends ConsumerStatefulWidget {
-  const _UsageTab();
+  final http.Client Function()? httpClientFactory;
+  final Duration inventoryRetryDelay;
+
+  const _UsageTab({
+    this.httpClientFactory,
+    this.inventoryRetryDelay = const Duration(seconds: 2),
+  });
+
   @override
   ConsumerState<_UsageTab> createState() => _UsageTabState();
 }
 
 class _UsageTabState extends ConsumerState<_UsageTab>
     with AutomaticKeepAliveClientMixin {
-  final http.Client _httpClient = http.Client();
+  static const int _maxInventoryRetries = 5;
+
+  late final http.Client _httpClient =
+      widget.httpClientFactory?.call() ?? http.Client();
   List<String> _availableIds = const [];
   int? _fetchedAvailablePort;
   int _availableGen = 0;
+  Timer? _inventoryRetryTimer;
+  int _inventoryRetries = 0;
+  bool _hasFetchedInventoryForPort = false;
+  TokenTimeRange? _loadedRange;
 
   List<ModelBreakdown> _models = [];
   List<ModelBreakdown> _allModels = [];
@@ -839,8 +869,12 @@ class _UsageTabState extends ConsumerState<_UsageTab>
   @override
   bool get wantKeepAlive => true;
 
-  void _syncAvailableModels({required int port, required bool isTeam}) {
+  void _syncAvailableModels({required int? port, required bool isTeam}) {
     if (isTeam) {
+      _inventoryRetryTimer?.cancel();
+      _inventoryRetryTimer = null;
+      _inventoryRetries = 0;
+      _hasFetchedInventoryForPort = false;
       if (_availableIds.isNotEmpty || _fetchedAvailablePort != null) {
         _availableGen++;
         _availableIds = const [];
@@ -849,7 +883,16 @@ class _UsageTabState extends ConsumerState<_UsageTab>
       return;
     }
 
+    if (port == null) return;
+
     if (_fetchedAvailablePort != port) {
+      _inventoryRetryTimer?.cancel();
+      _inventoryRetryTimer = null;
+      _inventoryRetries = 0;
+      _hasFetchedInventoryForPort = false;
+      if (_fetchedAvailablePort != null && _availableIds.isNotEmpty) {
+        _availableIds = const [];
+      }
       _fetchedAvailablePort = port;
       unawaited(_fetchAvailableModels(port));
     }
@@ -858,7 +901,10 @@ class _UsageTabState extends ConsumerState<_UsageTab>
   /// Fetch available models from the proxy's /v1/models endpoint (solo mode).
   Future<void> _fetchAvailableModels(int port) async {
     final gen = ++_availableGen;
-    List<String> ids = const [];
+    _inventoryRetryTimer?.cancel();
+    _inventoryRetryTimer = null;
+
+    List<String>? parsedIds;
     try {
       final resp = await _httpClient
           .get(Uri.parse('http://localhost:$port/v1/models'))
@@ -868,7 +914,7 @@ class _UsageTabState extends ConsumerState<_UsageTab>
         if (body is Map<String, dynamic>) {
           final data = body['data'];
           if (data is List) {
-            ids = data
+            parsedIds = data
                 .map((m) => m is Map ? m['id']?.toString() ?? '' : '')
                 .where((n) => n.isNotEmpty)
                 .toList();
@@ -878,8 +924,26 @@ class _UsageTabState extends ConsumerState<_UsageTab>
     } catch (_) {}
 
     if (!mounted || gen != _availableGen) return;
-    if (!listEquals(_availableIds, ids)) {
-      setState(() => _availableIds = ids);
+
+    if (parsedIds != null) {
+      _hasFetchedInventoryForPort = true;
+      _inventoryRetries = 0;
+      if (!listEquals(_availableIds, parsedIds)) {
+        setState(() => _availableIds = parsedIds!);
+      }
+      return;
+    }
+
+    if (!_hasFetchedInventoryForPort &&
+        _inventoryRetries < _maxInventoryRetries) {
+      _inventoryRetries++;
+      _inventoryRetryTimer = Timer(widget.inventoryRetryDelay, () {
+        _inventoryRetryTimer = null;
+        if (!mounted || gen != _availableGen || _fetchedAvailablePort != port) {
+          return;
+        }
+        unawaited(_fetchAvailableModels(port));
+      });
     }
   }
 
@@ -985,14 +1049,14 @@ class _UsageTabState extends ConsumerState<_UsageTab>
     if (result?.error == TelemetryErrorKind.authExpired) {
       return 'Session expired — run: candela auth login';
     }
+    if (state.errorMessage != null) {
+      return 'Failed to load models: ${state.errorMessage}';
+    }
     if (result?.error != null) {
       return 'Could not reach the proxy';
     }
     if (result == null && !state.loading) {
       return 'Could not reach the proxy';
-    }
-    if (result == null && state.errorMessage != null) {
-      return 'Failed to load models: ${state.errorMessage}';
     }
     return null;
   }
@@ -1041,6 +1105,8 @@ class _UsageTabState extends ConsumerState<_UsageTab>
 
   @override
   void dispose() {
+    _inventoryRetryTimer?.cancel();
+    _inventoryRetryTimer = null;
     _availableGen++;
     _httpClient.close();
     super.dispose();
@@ -1054,7 +1120,7 @@ class _UsageTabState extends ConsumerState<_UsageTab>
     final catalogState = ref.watch(catalogProvider);
     final config = ref.watch(configProvider).value;
 
-    final port = config?.port ?? 8181;
+    final int? port = config?.port;
     final cacheTtl = config?.vertexAI?.cachingEnabled == true
         ? config?.vertexAI?.cacheTTL
         : null;
@@ -1062,6 +1128,14 @@ class _UsageTabState extends ConsumerState<_UsageTab>
         dashboardState.isTeamMode ||
         (config?.mode == CandelaMode.team &&
             (config?.remote?.isNotEmpty ?? false));
+
+    if (!dashboardState.loading) {
+      _loadedRange = dashboardState.range;
+    }
+    final isSwitchingRange =
+        dashboardState.loading &&
+        _loadedRange != null &&
+        _loadedRange != dashboardState.range;
 
     _syncAvailableModels(port: port, isTeam: isTeam);
     _syncDerivedModels(dashboardState.result, catalogState.models);
@@ -1080,7 +1154,7 @@ class _UsageTabState extends ConsumerState<_UsageTab>
           onRangeChanged: (r) => dashboardNotifier.setRange(r),
           onRefresh: () {
             unawaited(dashboardNotifier.fetch());
-            if (!isTeam) {
+            if (!isTeam && port != null) {
               unawaited(_fetchAvailableModels(port));
             }
           },
@@ -1096,7 +1170,11 @@ class _UsageTabState extends ConsumerState<_UsageTab>
                     ),
                   ),
                 )
-              : display.isEmpty && !dashboardState.loading
+              : isSwitchingRange || (display.isEmpty && dashboardState.loading)
+              ? const Center(
+                  child: CircularProgressIndicator(color: CandelaColors.accent),
+                )
+              : display.isEmpty
               ? _buildEmpty()
               : Row(
                   children: [
@@ -1575,7 +1653,8 @@ class _UsageDetail extends StatelessWidget {
               Icons.timer,
               CandelaColors.warning,
             ),
-            if (model.inputPricePerMillion != null) ...[
+            if (model.inputPricePerMillion != null ||
+                model.outputPricePerMillion != null) ...[
               const SizedBox(height: 24),
               const Text(
                 'List Pricing',
@@ -1586,15 +1665,19 @@ class _UsageDetail extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              _metricBar(
-                'Input / 1M tokens',
-                '\$${model.inputPricePerMillion!.toStringAsFixed(2)}',
-              ),
-              const SizedBox(height: 8),
-              _metricBar(
-                'Output / 1M tokens',
-                '\$${model.outputPricePerMillion!.toStringAsFixed(2)}',
-              ),
+              if (model.inputPricePerMillion != null)
+                _metricBar(
+                  'Input / 1M tokens',
+                  '\$${model.inputPricePerMillion!.toStringAsFixed(2)}',
+                ),
+              if (model.inputPricePerMillion != null &&
+                  model.outputPricePerMillion != null)
+                const SizedBox(height: 8),
+              if (model.outputPricePerMillion != null)
+                _metricBar(
+                  'Output / 1M tokens',
+                  '\$${model.outputPricePerMillion!.toStringAsFixed(2)}',
+                ),
             ],
             if (model.cache.hasActivity) ...[
               const SizedBox(height: 24),

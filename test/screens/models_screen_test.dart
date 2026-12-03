@@ -1,5 +1,14 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:candela_desktop/gen/candela/types/model_catalog.pb.dart';
+import 'package:candela_desktop/models/candela_config.dart';
 import 'package:candela_desktop/models/span_stats.dart';
+import 'package:candela_desktop/providers.dart';
+import 'package:candela_desktop/screens/models/models_screen.dart';
+import 'package:candela_desktop/services/catalog_notifier.dart';
+import 'package:candela_desktop/services/dashboard_notifier.dart';
+import 'package:candela_desktop/services/telemetry_service.dart';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -151,4 +160,119 @@ void main() {
       expect(barPct, 0.0);
     });
   });
+
+  group('ModelsScreen Usage tab widget', () {
+    testWidgets(
+      'renders team models from dashboardProvider with catalog pricing and delegates range switches',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final rangeSwitches = <TokenTimeRange>[];
+        final dashboardState = DashboardState(
+          range: TokenTimeRange.d7,
+          result: TelemetryResult(
+            summary: const UsageSummary(
+              totalCalls: 12,
+              totalInputTokens: 2000,
+              totalOutputTokens: 1000,
+              totalCostUsd: 0.42,
+              avgLatencyMs: 320,
+              costOverTime: [],
+              tokensOverTime: [],
+              callsOverTime: [],
+            ),
+            models: [
+              _model(
+                name: 'claude-sonnet-4',
+                provider: 'anthropic',
+                calls: 12,
+                cost: 0.42,
+              ),
+            ],
+            spans: const [],
+            isTeamMode: true,
+          ),
+        );
+        final catalogState = CatalogState(
+          models: [
+            ModelCatalogEntry(
+              modelId: 'claude-sonnet-4',
+              provider: 'anthropic',
+              displayName: 'Claude Sonnet 4',
+              enabled: true,
+              inputPerMillion: 3.0,
+              outputPerMillion: 15.0,
+            ),
+          ],
+          source: 'server',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              configProvider.overrideWithValue(
+                const AsyncValue.data(
+                  CandelaConfig(
+                    path: '/tmp/test',
+                    mode: CandelaMode.team,
+                    remote: 'https://candela.example.com',
+                  ),
+                ),
+              ),
+              dashboardProvider.overrideWith(
+                () => _FakeDashboardNotifier(dashboardState, rangeSwitches.add),
+              ),
+              catalogProvider.overrideWith(
+                () => _FakeCatalogNotifier(catalogState),
+              ),
+            ],
+            child: const MaterialApp(home: ModelsScreen()),
+          ),
+        );
+        await tester.pump();
+
+        // Switch from Catalog tab to Usage tab.
+        await tester.tap(find.text('Usage'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('claude-sonnet-4'), findsOneWidget);
+        // Enriched catalog pricing ($3.00 / $15.00).
+        expect(find.text('\$3.00'), findsOneWidget);
+        expect(find.text('\$15.00'), findsOneWidget);
+
+        // Tapping a time range chip delegates to DashboardNotifier.setRange.
+        await tester.tap(find.text('30d'));
+        await tester.pump();
+        expect(rangeSwitches, [TokenTimeRange.d30]);
+      },
+    );
+  });
+}
+
+class _FakeDashboardNotifier extends DashboardNotifier {
+  final DashboardState _initial;
+  final void Function(TokenTimeRange)? _onSetRange;
+
+  _FakeDashboardNotifier(this._initial, [this._onSetRange]);
+
+  @override
+  DashboardState build() => _initial;
+
+  @override
+  Future<void> setRange(TokenTimeRange range) async {
+    _onSetRange?.call(range);
+    state = state.copyWith(range: range);
+  }
+}
+
+class _FakeCatalogNotifier extends CatalogNotifier {
+  final CatalogState _initial;
+
+  _FakeCatalogNotifier(this._initial);
+
+  @override
+  CatalogState build() => _initial;
 }

@@ -120,6 +120,60 @@ void main() {
       });
     });
 
+    group('menu deduplication', () {
+      test('skips redundant setContextMenu calls when state signature is unchanged', () async {
+        var menuCalls = 0;
+        final service = TrayService(
+          processManager: notifier,
+          setContextMenu: (_) async {
+            menuCalls++;
+          },
+        );
+
+        notifier.configure(providerNames: []);
+        await service.updateMenuForTest();
+        expect(menuCalls, 1);
+
+        // Unchanged state must not re-send menu IPC.
+        await service.updateMenuForTest();
+        expect(menuCalls, 1);
+
+        // Port change updates signature and triggers a fresh menu push.
+        notifier.configure(providerNames: [], proxyPort: '9090');
+        await service.updateMenuForTest();
+        expect(menuCalls, 2);
+
+        service.dispose();
+      });
+
+      test('retries on next tick if setContextMenu throws', () async {
+        var attempts = 0;
+        final service = TrayService(
+          processManager: notifier,
+          setContextMenu: (_) async {
+            attempts++;
+            if (attempts == 1) {
+              throw StateError('transient tray error');
+            }
+          },
+        );
+
+        notifier.configure(providerNames: []);
+        await expectLater(service.updateMenuForTest(), throwsStateError);
+        expect(attempts, 1);
+
+        // Because the failed call did not cache _lastMenuSignature, next call retries.
+        await service.updateMenuForTest();
+        expect(attempts, 2);
+
+        // Once succeeded, unchanged state is deduplicated.
+        await service.updateMenuForTest();
+        expect(attempts, 2);
+
+        service.dispose();
+      });
+    });
+
     // ── What can't be unit tested ───────────────────────────────────────
     //
     // The following TrayService functionality cannot be unit tested because

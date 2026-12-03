@@ -58,6 +58,20 @@ class _SearchWebViewScreenState extends State<SearchWebViewScreen> {
   }
 
   @override
+  void didUpdateWidget(covariant SearchWebViewScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_platformSupported && oldWidget.port != widget.port) {
+      setState(() {
+        _error = null;
+        _isLoading = true;
+      });
+      _controller?.loadRequest(
+        Uri.parse('http://127.0.0.1:${widget.port}/spans'),
+      );
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     if (!_platformSupported) {
       return const Center(

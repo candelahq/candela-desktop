@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
 import 'package:flutter/services.dart';
 import 'package:tray_manager/tray_manager.dart';
@@ -13,11 +14,17 @@ import 'update_service.dart';
 class TrayService with TrayListener {
   final ProcessManagerNotifier processManager;
   final UpdateService? updateService;
+  final Future<void> Function(Menu menu)? _setContextMenu;
   Timer? _updateTimer;
-  Timer? _debounceTimer;
+  String? _lastMenuSignature;
+  bool _listenerRegistered = false;
   VoidCallback? onShowWindow;
 
-  TrayService({required this.processManager, this.updateService});
+  TrayService({
+    required this.processManager,
+    this.updateService,
+    @visibleForTesting this._setContextMenu,
+  });
 
   Future<void> init() async {
     // Use a built-in icon path. For production, use a proper .png asset.
@@ -28,6 +35,7 @@ class TrayService with TrayListener {
     }
     await trayManager.setToolTip('Candela — LLM Proxy');
     trayManager.addListener(this);
+    _listenerRegistered = true;
 
     // Initial menu build.
     await _updateMenu();
@@ -84,11 +92,25 @@ class TrayService with TrayListener {
     return null;
   }
 
+  /// Exposed for testing menu deduplication without platform channel calls.
+  @visibleForTesting
+  Future<void> updateMenuForTest() => _updateMenu();
+
   Future<void> _updateMenu() async {
+    final processes = processManager.readState().all;
+    final hasUpdate =
+        updateService != null &&
+        updateService!.status == UpdateStatus.available &&
+        updateService!.latestVersion != null;
+    final signature = [
+      for (final p in processes) '${p.name}:${p.state.name}:${p.port}',
+      if (hasUpdate) 'update:${updateService!.latestVersion}' else 'no-update',
+    ].join('|');
+    if (signature == _lastMenuSignature) return;
+
     final items = <MenuItem>[];
 
     // Process status section.
-    final processes = processManager.readState().all;
     for (final p in processes) {
       final stateStr = switch (p.state) {
         ProcessState.running => '● Running :${p.port}',
@@ -123,9 +145,7 @@ class TrayService with TrayListener {
     items.add(MenuItem.separator());
 
     // Update available.
-    if (updateService != null &&
-        updateService!.status == UpdateStatus.available &&
-        updateService!.latestVersion != null) {
+    if (hasUpdate) {
       items.add(
         MenuItem(
           key: 'update',
@@ -142,7 +162,8 @@ class TrayService with TrayListener {
 
     items.add(MenuItem(key: 'quit', label: 'Quit Candela'));
 
-    await trayManager.setContextMenu(Menu(items: items));
+    await (_setContextMenu ?? trayManager.setContextMenu)(Menu(items: items));
+    _lastMenuSignature = signature;
   }
 
   @override
@@ -195,7 +216,9 @@ class TrayService with TrayListener {
 
   void dispose() {
     _updateTimer?.cancel();
-    _debounceTimer?.cancel();
-    trayManager.removeListener(this);
+    if (_listenerRegistered) {
+      trayManager.removeListener(this);
+      _listenerRegistered = false;
+    }
   }
 }

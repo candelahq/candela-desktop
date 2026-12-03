@@ -155,6 +155,7 @@ class AppShell extends ConsumerStatefulWidget {
 class _AppShellState extends ConsumerState<AppShell>
     with WindowListener, WidgetsBindingObserver {
   int _selectedIndex = 0;
+  final Set<int> _visitedTabs = {0};
   bool _hasShownTrayTooltip = false;
   final _updateService = UpdateService();
   bool _trayInitialized = false;
@@ -200,6 +201,7 @@ class _AppShellState extends ConsumerState<AppShell>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     windowManager.removeListener(this);
+    _updateService.dispose();
     super.dispose();
   }
 
@@ -258,22 +260,26 @@ class _AppShellState extends ConsumerState<AppShell>
         .onAppLifecycleChanged(AppLifecycleState.resumed);
   }
 
-  List<Widget> get _pages => [
-    const TodayScreen(),
-    const AuthDebugScreen(),
-    const DashboardScreen(),
-    const TracesScreen(),
-    const SearchWebViewScreen(),
-    const ModelsScreen(),
-    const CatalogScreen(),
-    SettingsScreen(
-      currentThemeMode: widget.themeMode,
-      onThemeModeChanged: widget.onThemeModeChanged,
-    ),
-  ];
+  Widget _buildPage(int index, int proxyPort) {
+    return switch (index) {
+      0 => const TodayScreen(),
+      1 => const AuthDebugScreen(),
+      2 => const DashboardScreen(),
+      3 => const TracesScreen(),
+      4 => SearchWebViewScreen(port: proxyPort),
+      5 => const ModelsScreen(),
+      6 => const CatalogScreen(),
+      _ => SettingsScreen(
+        currentThemeMode: widget.themeMode,
+        onThemeModeChanged: widget.onThemeModeChanged,
+      ),
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
+    final proxyPort = ref.watch(configProvider).value?.port ?? 8181;
+
     return Scaffold(
       body: Column(
         children: [
@@ -284,15 +290,20 @@ class _AppShellState extends ConsumerState<AppShell>
               children: [
                 CandelaSidebar(
                   selectedIndex: _selectedIndex,
-                  onItemSelected: (i) => setState(() => _selectedIndex = i),
+                  onItemSelected: (i) => setState(() {
+                    _selectedIndex = i;
+                    _visitedTabs.add(i);
+                  }),
                   updateService: _updateService,
                 ),
                 Expanded(
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    child: KeyedSubtree(
-                      key: ValueKey(_selectedIndex),
-                      child: _pages[_selectedIndex],
+                  child: IndexedStack(
+                    index: _selectedIndex,
+                    children: List.generate(
+                      8,
+                      (i) => _visitedTabs.contains(i)
+                          ? _buildPage(i, proxyPort)
+                          : const SizedBox.shrink(),
                     ),
                   ),
                 ),

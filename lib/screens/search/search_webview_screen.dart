@@ -41,10 +41,27 @@ class _SearchWebViewScreenState extends State<SearchWebViewScreen> {
             if (mounted) setState(() => _isLoading = true);
           },
           onPageFinished: (_) {
-            if (mounted) setState(() => _isLoading = false);
+            if (mounted) {
+              setState(() {
+                _isLoading = false;
+                _error = null;
+              });
+            }
           },
           onWebResourceError: (error) {
             if (error.isForMainFrame != true) return;
+            // Ignore NSURLErrorCancelled (-999) when a port change interrupts
+            // an in-flight load, and ignore errors from a superseded port.
+            if (error.errorCode == -999) return;
+            final errorUrl = error.url;
+            if (errorUrl != null) {
+              final errorPort = Uri.tryParse(errorUrl)?.port;
+              if (errorPort != null &&
+                  errorPort != 0 &&
+                  errorPort != widget.port) {
+                return;
+              }
+            }
             if (mounted) {
               setState(() {
                 _isLoading = false;
@@ -55,6 +72,20 @@ class _SearchWebViewScreenState extends State<SearchWebViewScreen> {
         ),
       )
       ..loadRequest(Uri.parse('http://127.0.0.1:${widget.port}/spans'));
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchWebViewScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_platformSupported && oldWidget.port != widget.port) {
+      setState(() {
+        _error = null;
+        _isLoading = true;
+      });
+      _controller?.loadRequest(
+        Uri.parse('http://127.0.0.1:${widget.port}/spans'),
+      );
+    }
   }
 
   @override

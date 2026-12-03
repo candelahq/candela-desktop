@@ -1,21 +1,34 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 import '../../gen/candela/types/model_catalog.pb.dart';
+import '../../models/candela_config.dart';
 import '../../models/catalog_model_view.dart';
 import '../../models/span_stats.dart';
 import '../../providers.dart';
+import '../../services/dashboard_notifier.dart';
 import '../../services/telemetry_service.dart';
 import '../../theme/colors.dart';
 import '../../widgets/cache_summary_strip.dart';
 
 /// Model catalog + usage screen with two tabs.
 class ModelsScreen extends ConsumerStatefulWidget {
-  const ModelsScreen({super.key});
+  @visibleForTesting
+  final http.Client Function()? httpClientFactory;
+
+  @visibleForTesting
+  final Duration inventoryRetryDelay;
+
+  const ModelsScreen({
+    super.key,
+    this.httpClientFactory,
+    this.inventoryRetryDelay = const Duration(seconds: 2),
+  });
 
   @override
   ConsumerState<ModelsScreen> createState() => _ModelsScreenState();
@@ -47,7 +60,13 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen>
           Expanded(
             child: TabBarView(
               controller: _tabController,
-              children: const [_CatalogTab(), _UsageTab()],
+              children: [
+                const _CatalogTab(),
+                _UsageTab(
+                  httpClientFactory: widget.httpClientFactory,
+                  inventoryRetryDelay: widget.inventoryRetryDelay,
+                ),
+              ],
             ),
           ),
         ],
@@ -804,67 +823,98 @@ enum _ModelFilter { all, used }
 enum _UsageSortCol { name, calls, tokens, cost, latency }
 
 class _UsageTab extends ConsumerStatefulWidget {
-  const _UsageTab();
+  final http.Client Function()? httpClientFactory;
+  final Duration inventoryRetryDelay;
+
+  const _UsageTab({
+    this.httpClientFactory,
+    this.inventoryRetryDelay = const Duration(seconds: 2),
+  });
+
   @override
   ConsumerState<_UsageTab> createState() => _UsageTabState();
 }
 
 class _UsageTabState extends ConsumerState<_UsageTab>
     with AutomaticKeepAliveClientMixin {
-  TokenTimeRange _range = TokenTimeRange.d7;
+  static const int _maxInventoryRetries = 5;
+
+  late final http.Client _httpClient =
+      widget.httpClientFactory?.call() ?? http.Client();
+  List<String> _availableIds = const [];
+  int? _fetchedAvailablePort;
+  int _availableGen = 0;
+  Timer? _inventoryRetryTimer;
+  int _inventoryRetries = 0;
+  bool _hasFetchedInventoryForPort = false;
+  TokenTimeRange? _loadedRange;
+
   List<ModelBreakdown> _models = [];
   List<ModelBreakdown> _allModels = [];
-  bool _loading = true;
-  String? _error;
-  Timer? _autoRefresh;
-  TelemetryService? _svc;
-  bool _initialized = false;
   String? _selectedModel;
   _UsageSortCol _sortCol = _UsageSortCol.cost;
   bool _ascending = false;
   double _maxCost = 0;
-  int _port = 8181;
   _ModelFilter _filter = _ModelFilter.all;
 
-  /// Proxy cache TTL, set only when prompt caching is enabled.
-  String? _cacheTtl;
+  // Derived breakdown cache — keyed by source snapshots and view controls so
+  // unrelated rebuilds (hover, selection, loading state) don't re-index or sort.
+  TelemetryResult? _cachedResult;
+  List<ModelCatalogEntry>? _cachedCatalogModels;
+  List<String>? _cachedAvailableIds;
+  _UsageSortCol? _cachedSortCol;
+  bool? _cachedAscending;
+  _ModelFilter? _cachedFilter;
 
   @override
   bool get wantKeepAlive => true;
 
-  @override
-  void initState() {
-    super.initState();
-    _initService();
+  void _syncAvailableModels({required int? port, required bool isTeam}) {
+    if (isTeam) {
+      _inventoryRetryTimer?.cancel();
+      _inventoryRetryTimer = null;
+      _inventoryRetries = 0;
+      _hasFetchedInventoryForPort = false;
+      if (_availableIds.isNotEmpty || _fetchedAvailablePort != null) {
+        _availableGen++;
+        _availableIds = const [];
+        _fetchedAvailablePort = null;
+      }
+      return;
+    }
+
+    if (port == null) return;
+
+    if (_fetchedAvailablePort != port) {
+      _inventoryRetryTimer?.cancel();
+      _inventoryRetryTimer = null;
+      _inventoryRetries = 0;
+      _hasFetchedInventoryForPort = false;
+      if (_fetchedAvailablePort != null && _availableIds.isNotEmpty) {
+        _availableIds = const [];
+      }
+      _fetchedAvailablePort = port;
+      unawaited(_fetchAvailableModels(port));
+    }
   }
 
-  Future<void> _initService() async {
-    if (_initialized) return;
-    _initialized = true;
-    final config = await ref.read(configServiceProvider).load();
-    if (!mounted) return;
-    _port = config.port;
-    _cacheTtl = config.vertexAI?.cachingEnabled == true
-        ? config.vertexAI?.cacheTTL
-        : null;
-    _svc = TelemetryService(port: _port);
-    await _fetch();
-    if (!mounted) return;
-    _autoRefresh = Timer.periodic(const Duration(seconds: 30), (_) => _fetch());
-  }
+  /// Fetch available models from the proxy's /v1/models endpoint (solo mode).
+  Future<void> _fetchAvailableModels(int port) async {
+    final gen = ++_availableGen;
+    _inventoryRetryTimer?.cancel();
+    _inventoryRetryTimer = null;
 
-  /// Fetch available models from the proxy's /v1/models endpoint.
-  Future<List<String>> _fetchAvailableModels() async {
+    List<String>? parsedIds;
     try {
-      final resp = await http
-          .get(Uri.parse('http://localhost:$_port/v1/models'))
+      final resp = await _httpClient
+          .get(Uri.parse('http://localhost:$port/v1/models'))
           .timeout(const Duration(seconds: 5));
       if (resp.statusCode == 200) {
         final body = json.decode(resp.body);
         if (body is Map<String, dynamic>) {
           final data = body['data'];
           if (data is List) {
-            return data
+            parsedIds = data
                 .map((m) => m is Map ? m['id']?.toString() ?? '' : '')
                 .where((n) => n.isNotEmpty)
                 .toList();
@@ -872,7 +922,29 @@ class _UsageTabState extends ConsumerState<_UsageTab>
         }
       }
     } catch (_) {}
-    return [];
+
+    if (!mounted || gen != _availableGen) return;
+
+    if (parsedIds != null) {
+      _hasFetchedInventoryForPort = true;
+      _inventoryRetries = 0;
+      if (!listEquals(_availableIds, parsedIds)) {
+        setState(() => _availableIds = parsedIds!);
+      }
+      return;
+    }
+
+    if (!_hasFetchedInventoryForPort &&
+        _inventoryRetries < _maxInventoryRetries) {
+      _inventoryRetries++;
+      _inventoryRetryTimer = Timer(widget.inventoryRetryDelay, () {
+        _inventoryRetryTimer = null;
+        if (!mounted || gen != _availableGen || _fetchedAvailablePort != port) {
+          return;
+        }
+        unawaited(_fetchAvailableModels(port));
+      });
+    }
   }
 
   /// Infer provider from model name.
@@ -893,94 +965,100 @@ class _UsageTabState extends ConsumerState<_UsageTab>
     return 'other';
   }
 
-  Future<void> _fetch() async {
-    if (!mounted || _svc == null) return;
-    setState(() => _loading = true);
-    try {
-      final results = await Future.wait([
-        _svc!.fetch(_range),
-        _svc!.isTeamMode ? Future.value(<String>[]) : _fetchAvailableModels(),
-      ]);
-      final result = results[0] as TelemetryResult?;
-      final availableIds = results[1] as List<String>;
-
-      if (!mounted) return;
-
-      // Build a pricing index from the catalog RPC state. The catalog
-      // entries carry `inputPerMillion` / `outputPerMillion` directly,
-      // so we no longer need the hardcoded _pricingMap.
-      // Index by both canonical modelId and known aliases so that
-      // telemetry-reported alias names also resolve to pricing.
-      final catalogModels = ref.read(catalogProvider).models;
-      final catalogIndex = <String, ModelCatalogEntry>{};
-      for (final entry in catalogModels) {
-        catalogIndex[entry.modelId.toLowerCase()] = entry;
-        for (final alias in entry.aliases) {
-          catalogIndex[alias.toLowerCase()] = entry;
-        }
-      }
-
-      setState(() {
-        final usedModels = (result?.models ?? []).map((m) {
-          final entry = catalogIndex[m.model.toLowerCase()];
-          if (entry != null &&
-              (entry.inputPerMillion > 0 || entry.outputPerMillion > 0)) {
-            return m.withPricing(
-              inputPerMillion: entry.inputPerMillion > 0
-                  ? entry.inputPerMillion
-                  : null,
-              outputPerMillion: entry.outputPerMillion > 0
-                  ? entry.outputPerMillion
-                  : null,
-            );
-          }
-          return m;
-        }).toList();
-
-        final usedNames = {for (final m in usedModels) m.model};
-
-        final unusedModels = availableIds
-            .where((id) => !usedNames.contains(id))
-            .map((id) {
-              final entry = catalogIndex[id.toLowerCase()];
-              return ModelBreakdown(
-                model: id,
-                provider: _inferProvider(id),
-                callCount: 0,
-                inputTokens: 0,
-                outputTokens: 0,
-                costUsd: 0,
-                avgLatencyMs: 0,
-                inputPricePerMillion: entry != null && entry.inputPerMillion > 0
-                    ? entry.inputPerMillion
-                    : null,
-                outputPricePerMillion:
-                    entry != null && entry.outputPerMillion > 0
-                    ? entry.outputPerMillion
-                    : null,
-              );
-            })
-            .toList();
-
-        _models = usedModels;
-        _allModels = [...usedModels, ...unusedModels];
-        _sortModels();
-        final displayModels = _displayModels;
-        _maxCost = displayModels.isEmpty
-            ? 0
-            : displayModels
-                  .map((m) => m.costUsd)
-                  .reduce((a, b) => a > b ? a : b);
-        _loading = false;
-        _error = result == null ? 'Could not reach the proxy' : null;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = 'Failed to load models: $e';
-      });
+  void _syncDerivedModels(
+    TelemetryResult? result,
+    List<ModelCatalogEntry> catalogModels,
+  ) {
+    if (identical(_cachedResult, result) &&
+        identical(_cachedCatalogModels, catalogModels) &&
+        identical(_cachedAvailableIds, _availableIds) &&
+        _cachedSortCol == _sortCol &&
+        _cachedAscending == _ascending &&
+        _cachedFilter == _filter) {
+      return;
     }
+
+    _cachedResult = result;
+    _cachedCatalogModels = catalogModels;
+    _cachedAvailableIds = _availableIds;
+    _cachedSortCol = _sortCol;
+    _cachedAscending = _ascending;
+    _cachedFilter = _filter;
+
+    // Index by both canonical modelId and known aliases so telemetry-reported
+    // alias names also resolve to catalog pricing.
+    final catalogIndex = <String, ModelCatalogEntry>{};
+    for (final entry in catalogModels) {
+      catalogIndex[entry.modelId.toLowerCase()] = entry;
+      for (final alias in entry.aliases) {
+        catalogIndex[alias.toLowerCase()] = entry;
+      }
+    }
+
+    final usedModels = (result?.models ?? []).map((m) {
+      final entry = catalogIndex[m.model.toLowerCase()];
+      if (entry != null &&
+          (entry.inputPerMillion > 0 || entry.outputPerMillion > 0)) {
+        return m.withPricing(
+          inputPerMillion: entry.inputPerMillion > 0
+              ? entry.inputPerMillion
+              : null,
+          outputPerMillion: entry.outputPerMillion > 0
+              ? entry.outputPerMillion
+              : null,
+        );
+      }
+      return m;
+    }).toList();
+
+    final usedNames = {for (final m in usedModels) m.model};
+
+    final unusedModels = _availableIds
+        .where((id) => !usedNames.contains(id))
+        .map((id) {
+          final entry = catalogIndex[id.toLowerCase()];
+          return ModelBreakdown(
+            model: id,
+            provider: _inferProvider(id),
+            callCount: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+            avgLatencyMs: 0,
+            inputPricePerMillion: entry != null && entry.inputPerMillion > 0
+                ? entry.inputPerMillion
+                : null,
+            outputPricePerMillion: entry != null && entry.outputPerMillion > 0
+                ? entry.outputPerMillion
+                : null,
+          );
+        })
+        .toList();
+
+    _models = usedModels;
+    _allModels = [...usedModels, ...unusedModels];
+    _sortModels();
+    final displayModels = _displayModels;
+    _maxCost = displayModels.isEmpty
+        ? 0
+        : displayModels.map((m) => m.costUsd).reduce((a, b) => a > b ? a : b);
+  }
+
+  String? _errorMessage(DashboardState state) {
+    final result = state.result;
+    if (result?.error == TelemetryErrorKind.authExpired) {
+      return 'Session expired — run: candela auth login';
+    }
+    if (state.errorMessage != null) {
+      return 'Failed to load models: ${state.errorMessage}';
+    }
+    if (result?.error != null) {
+      return 'Could not reach the proxy';
+    }
+    if (result == null && !state.loading) {
+      return 'Could not reach the proxy';
+    }
+    return null;
   }
 
   List<ModelBreakdown> get _displayModels =>
@@ -1020,38 +1098,83 @@ class _UsageTabState extends ConsumerState<_UsageTab>
         _ascending = false;
       }
       _sortModels();
+      _cachedSortCol = _sortCol;
+      _cachedAscending = _ascending;
     });
   }
 
   @override
   void dispose() {
-    _autoRefresh?.cancel();
-    _svc?.dispose();
+    _inventoryRetryTimer?.cancel();
+    _inventoryRetryTimer = null;
+    _availableGen++;
+    _httpClient.close();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final dashboardState = ref.watch(dashboardProvider);
+    final dashboardNotifier = ref.read(dashboardProvider.notifier);
+    final catalogState = ref.watch(catalogProvider);
+    final config = ref.watch(configProvider).value;
+
+    final int? port = config?.port;
+    final cacheTtl = config?.vertexAI?.cachingEnabled == true
+        ? config?.vertexAI?.cacheTTL
+        : null;
+    final isTeam =
+        dashboardState.isTeamMode ||
+        (config?.mode == CandelaMode.team &&
+            (config?.remote?.isNotEmpty ?? false));
+
+    if (!dashboardState.loading) {
+      _loadedRange = dashboardState.range;
+    }
+    final isSwitchingRange =
+        dashboardState.loading &&
+        _loadedRange != null &&
+        _loadedRange != dashboardState.range;
+
+    _syncAvailableModels(port: port, isTeam: isTeam);
+    _syncDerivedModels(dashboardState.result, catalogState.models);
+
+    final error = _errorMessage(dashboardState);
     final display = _displayModels;
     final selected = _selectedModel != null
         ? display.where((m) => m.model == _selectedModel).firstOrNull
         : null;
+
     return Column(
       children: [
-        _buildUsageHeader(),
+        _buildUsageHeader(
+          range: dashboardState.range,
+          loading: dashboardState.loading,
+          onRangeChanged: (r) => dashboardNotifier.setRange(r),
+          onRefresh: () {
+            unawaited(dashboardNotifier.fetch());
+            if (!isTeam && port != null) {
+              unawaited(_fetchAvailableModels(port));
+            }
+          },
+        ),
         Expanded(
-          child: _error != null
+          child: error != null
               ? Center(
                   child: Text(
-                    _error!,
+                    error,
                     style: const TextStyle(
                       color: CandelaColors.error,
                       fontSize: 13,
                     ),
                   ),
                 )
-              : display.isEmpty && !_loading
+              : isSwitchingRange || (display.isEmpty && dashboardState.loading)
+              ? const Center(
+                  child: CircularProgressIndicator(color: CandelaColors.accent),
+                )
+              : display.isEmpty
               ? _buildEmpty()
               : Row(
                   children: [
@@ -1061,7 +1184,7 @@ class _UsageTabState extends ConsumerState<_UsageTab>
                         flex: 2,
                         child: _UsageDetail(
                           model: selected,
-                          cacheTtl: _cacheTtl,
+                          cacheTtl: cacheTtl,
                         ),
                       ),
                   ],
@@ -1071,7 +1194,12 @@ class _UsageTabState extends ConsumerState<_UsageTab>
     );
   }
 
-  Widget _buildUsageHeader() {
+  Widget _buildUsageHeader({
+    required TokenTimeRange range,
+    required bool loading,
+    required ValueChanged<TokenTimeRange> onRangeChanged,
+    required VoidCallback onRefresh,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
       color: CandelaColors.bgSecondary,
@@ -1089,15 +1217,18 @@ class _UsageTabState extends ConsumerState<_UsageTab>
           const Spacer(),
           _buildFilterChips(),
           const SizedBox(width: 10),
-          _buildTimeChips(),
+          _buildTimeChips(range: range, onChanged: onRangeChanged),
           const SizedBox(width: 10),
-          _RefreshButton(loading: _loading, onTap: _loading ? null : _fetch),
+          _RefreshButton(loading: loading, onTap: loading ? null : onRefresh),
         ],
       ),
     );
   }
 
-  Widget _buildTimeChips() {
+  Widget _buildTimeChips({
+    required TokenTimeRange range,
+    required ValueChanged<TokenTimeRange> onChanged,
+  }) {
     return Container(
       decoration: BoxDecoration(
         color: CandelaColors.bgSecondary,
@@ -1108,12 +1239,9 @@ class _UsageTabState extends ConsumerState<_UsageTab>
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: TokenTimeRange.values.map((r) {
-          final active = r == _range;
+          final active = r == range;
           return GestureDetector(
-            onTap: () {
-              setState(() => _range = r);
-              _fetch();
-            },
+            onTap: () => onChanged(r),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 150),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
@@ -1525,7 +1653,8 @@ class _UsageDetail extends StatelessWidget {
               Icons.timer,
               CandelaColors.warning,
             ),
-            if (model.inputPricePerMillion != null) ...[
+            if (model.inputPricePerMillion != null ||
+                model.outputPricePerMillion != null) ...[
               const SizedBox(height: 24),
               const Text(
                 'List Pricing',
@@ -1536,15 +1665,19 @@ class _UsageDetail extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              _metricBar(
-                'Input / 1M tokens',
-                '\$${model.inputPricePerMillion!.toStringAsFixed(2)}',
-              ),
-              const SizedBox(height: 8),
-              _metricBar(
-                'Output / 1M tokens',
-                '\$${model.outputPricePerMillion!.toStringAsFixed(2)}',
-              ),
+              if (model.inputPricePerMillion != null)
+                _metricBar(
+                  'Input / 1M tokens',
+                  '\$${model.inputPricePerMillion!.toStringAsFixed(2)}',
+                ),
+              if (model.inputPricePerMillion != null &&
+                  model.outputPricePerMillion != null)
+                const SizedBox(height: 8),
+              if (model.outputPricePerMillion != null)
+                _metricBar(
+                  'Output / 1M tokens',
+                  '\$${model.outputPricePerMillion!.toStringAsFixed(2)}',
+                ),
             ],
             if (model.cache.hasActivity) ...[
               const SizedBox(height: 24),

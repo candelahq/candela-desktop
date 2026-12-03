@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -560,14 +562,88 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'retries current budget once delayed notification initialization completes',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final initCompleter = Completer<void>();
+        final fakeNotifSvc = _TrackingBudgetNotificationService(
+          initFuture: initCompleter.future,
+        );
+        DashboardScreen.setNotificationServiceForTest(fakeNotifSvc);
+        addTearDown(() => DashboardScreen.setNotificationServiceForTest(null));
+
+        final budget = BudgetInfo(
+          limitUsd: 10.0,
+          spentUsd: 8.5,
+          tokensUsed: 1000,
+          period: BudgetPeriodKind.daily,
+          periodEnd: DateTime.utc(2026, 12, 3),
+        );
+        final result = TelemetryResult(
+          summary: _summary(calls: 5, cost: 0.1),
+          models: const [],
+          spans: const [],
+          isTeamMode: false,
+          budget: budget,
+        );
+        final fakeNotifier = _FakeDashboardNotifier(
+          DashboardState(result: result, range: TokenTimeRange.d7),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              configProvider.overrideWithValue(
+                const AsyncValue.data(CandelaConfig(path: '/tmp/test')),
+              ),
+              dashboardProvider.overrideWith(() => fakeNotifier),
+            ],
+            child: const MaterialApp(home: DashboardScreen()),
+          ),
+        );
+        await tester.pump();
+
+        // While init() is still pending, evaluate() has not fired yet.
+        expect(fakeNotifSvc.evaluatedBudgets, isEmpty);
+
+        // Once init() completes, the pending current budget is evaluated once.
+        initCompleter.complete();
+        await tester.pump();
+        expect(fakeNotifSvc.evaluatedBudgets, [budget]);
+
+        // Subsequent rebuilds with the same TelemetryResult do not re-fire.
+        fakeNotifier.emit(
+          DashboardState(
+            result: result,
+            loading: true,
+            range: TokenTimeRange.d7,
+          ),
+        );
+        await tester.pump();
+        expect(fakeNotifSvc.evaluatedBudgets, [budget]);
+      },
+    );
   });
 }
 
 class _TrackingBudgetNotificationService extends BudgetNotificationService {
   final List<BudgetInfo> evaluatedBudgets = [];
+  final Future<void>? _initFuture;
+
+  _TrackingBudgetNotificationService({this._initFuture});
 
   @override
-  Future<void> init() async {}
+  Future<void> init() async {
+    if (_initFuture != null) {
+      await _initFuture;
+    }
+  }
 
   @override
   Future<void> evaluate(BudgetInfo budget) async {

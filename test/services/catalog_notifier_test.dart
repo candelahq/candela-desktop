@@ -554,5 +554,228 @@ void main() {
         controller.dispose();
       },
     );
+
+    test(
+      'concurrent fetch does not discard completed deleteEntry removal',
+      () async {
+        final deleteCompleter = Completer<DeleteModelCatalogEntryResponse>();
+        final fetchCompleter = Completer<ListModelCatalogResponse>();
+        final controller = CatalogController.withClient(
+          ModelCatalogServiceClient(
+            _FakeTransport((spec, input) {
+              if (input is DeleteModelCatalogEntryRequest) {
+                return deleteCompleter.future;
+              }
+              return fetchCompleter.future;
+            }),
+          ),
+        );
+        controller.state = CatalogState(
+          models: [
+            _entry(modelId: 'gpt-4o', provider: 'openai'),
+            _entry(modelId: 'claude-sonnet', provider: 'anthropic'),
+          ],
+        );
+
+        final pendingDelete = controller.deleteEntry('openai', 'gpt-4o');
+        final pendingRefresh = controller.fetch();
+
+        // Refresh returns stale server snapshot before delete finishes.
+        fetchCompleter.complete(
+          ListModelCatalogResponse(
+            models: [
+              _entry(modelId: 'gpt-4o', provider: 'openai'),
+              _entry(modelId: 'claude-sonnet', provider: 'anthropic'),
+            ],
+            source: 'server',
+          ),
+        );
+        await pendingRefresh;
+        expect(controller.state.models.map((m) => m.modelId), [
+          'gpt-4o',
+          'claude-sonnet',
+        ]);
+
+        // Completed delete still removes the entry locally.
+        deleteCompleter.complete(DeleteModelCatalogEntryResponse());
+        await pendingDelete;
+        expect(controller.state.models.map((m) => m.modelId), [
+          'claude-sonnet',
+        ]);
+        controller.dispose();
+      },
+    );
+
+    test(
+      'failed concurrent fetch does not suppress toggleEnabled rollback',
+      () async {
+        final toggleCompleter = Completer<UpdateModelCatalogEntryResponse>();
+        final fetchCompleters = <Completer<ListModelCatalogResponse>>[];
+        final controller = CatalogController.withClient(
+          ModelCatalogServiceClient(
+            _FakeTransport((spec, input) {
+              if (input is UpdateModelCatalogEntryRequest) {
+                return toggleCompleter.future;
+              }
+              final c = Completer<ListModelCatalogResponse>();
+              fetchCompleters.add(c);
+              return c.future;
+            }),
+          ),
+        );
+        controller.state = CatalogState(
+          models: [
+            _entry(modelId: 'gpt-4o', provider: 'openai', enabled: true),
+          ],
+        );
+
+        final pendingToggle = controller.toggleEnabled(
+          'openai',
+          'gpt-4o',
+          false,
+        );
+        expect(controller.state.models.single.enabled, isFalse);
+
+        // Concurrent refresh fails while toggle is still in flight.
+        final pendingRefresh = controller.fetch();
+        fetchCompleters[0].completeError(Exception('transient refresh error'));
+        await pendingRefresh;
+
+        // When toggle subsequently fails, it still triggers rollback fetch().
+        toggleCompleter.completeError(Exception('toggle rejected'));
+        await Future<void>.delayed(Duration.zero);
+        expect(fetchCompleters, hasLength(2));
+
+        fetchCompleters[1].complete(
+          ListModelCatalogResponse(
+            models: [
+              _entry(modelId: 'gpt-4o', provider: 'openai', enabled: true),
+            ],
+            source: 'server',
+          ),
+        );
+        await pendingToggle;
+
+        expect(controller.state.models.single.enabled, isTrue);
+        controller.dispose();
+      },
+    );
+
+    test(
+      'same-catalog configure during deleteEntry reconciles via the new client',
+      () async {
+        final deleteCompleter = Completer<DeleteModelCatalogEntryResponse>();
+        var fetchCallsOnNewClient = 0;
+        var clientIndex = 0;
+
+        final controller = CatalogController(
+          httpClientFactory: _TrackingHttpClient.new,
+          clientFactory: (_, _) {
+            final idx = clientIndex++;
+            return ModelCatalogServiceClient(
+              _FakeTransport((spec, input) {
+                if (idx == 0 && input is DeleteModelCatalogEntryRequest) {
+                  return deleteCompleter.future;
+                }
+                if (idx == 1 && input is ListModelCatalogRequest) {
+                  fetchCallsOnNewClient++;
+                  return Future.value(
+                    ListModelCatalogResponse(
+                      models: [
+                        _entry(modelId: 'claude-sonnet', provider: 'anthropic'),
+                      ],
+                      source: 'reconciled',
+                    ),
+                  );
+                }
+                throw StateError('Unexpected RPC $input on client $idx');
+              }),
+            );
+          },
+        );
+
+        const config = CandelaConfig(
+          path: '/tmp/test',
+          mode: CandelaMode.solo,
+          port: 8181,
+        );
+        controller.configure(config);
+        controller.state = CatalogState(
+          models: [
+            _entry(modelId: 'gpt-4o', provider: 'openai'),
+            _entry(modelId: 'claude-sonnet', provider: 'anthropic'),
+          ],
+        );
+
+        final pendingDelete = controller.deleteEntry('openai', 'gpt-4o');
+        // Reconfigure with the same catalog identity before delete resolves.
+        controller.configure(config);
+
+        deleteCompleter.complete(DeleteModelCatalogEntryResponse());
+        await pendingDelete;
+
+        expect(fetchCallsOnNewClient, 1);
+        expect(controller.state.source, 'reconciled');
+        expect(controller.state.models.map((m) => m.modelId), [
+          'claude-sonnet',
+        ]);
+        controller.dispose();
+      },
+    );
+
+    test('different-catalog configure during deleteEntry discards result without fetching', () async {
+      final deleteCompleter = Completer<DeleteModelCatalogEntryResponse>();
+      var fetchCallsOnNewClient = 0;
+      var clientIndex = 0;
+
+      final controller = CatalogController(
+        httpClientFactory: _TrackingHttpClient.new,
+        clientFactory: (_, _) {
+          final idx = clientIndex++;
+          return ModelCatalogServiceClient(
+            _FakeTransport((spec, input) {
+              if (idx == 0 && input is DeleteModelCatalogEntryRequest) {
+                return deleteCompleter.future;
+              }
+              if (idx == 1 && input is ListModelCatalogRequest) {
+                fetchCallsOnNewClient++;
+                return Future.value(ListModelCatalogResponse());
+              }
+              throw StateError('Unexpected RPC $input on client $idx');
+            }),
+          );
+        },
+      );
+
+      controller.configure(
+        const CandelaConfig(
+          path: '/tmp/test',
+          mode: CandelaMode.solo,
+          port: 8181,
+        ),
+      );
+      controller.state = CatalogState(
+        models: [_entry(modelId: 'gpt-4o', provider: 'openai')],
+        source: 'initial',
+      );
+
+      final pendingDelete = controller.deleteEntry('openai', 'gpt-4o');
+      // Reconfigure against a different endpoint/port.
+      controller.configure(
+        const CandelaConfig(
+          path: '/tmp/test',
+          mode: CandelaMode.team,
+          remote: 'https://candela.example.com',
+          port: 9090,
+        ),
+      );
+
+      deleteCompleter.complete(DeleteModelCatalogEntryResponse());
+      await pendingDelete;
+
+      expect(fetchCallsOnNewClient, 0);
+      expect(controller.state.models.single.modelId, 'gpt-4o');
+      controller.dispose();
+    });
   });
 }

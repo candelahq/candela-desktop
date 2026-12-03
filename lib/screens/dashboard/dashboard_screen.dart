@@ -100,6 +100,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       await _notifSvc.init();
       _notifInitialized = true;
     }
+    if (mounted) {
+      _maybeEvaluateBudget(ref.read(dashboardProvider).result);
+    }
   }
 
   void _setSelectedModel(String? model) {
@@ -126,6 +129,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   void _maybeEvaluateBudget(TelemetryResult? result) {
+    if (!_notifInitialized) return;
     final budget = result?.budget;
     if (budget == null || identical(_lastEvaluatedBudgetResult, result)) {
       return;

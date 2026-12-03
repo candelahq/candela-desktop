@@ -281,6 +281,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   /// Detect already-running processes on startup.
   /// Checks all processes in parallel to avoid sequential 2s timeouts.
   Future<void> detectRunning() async {
+    if (_disposed || !ref.mounted) return;
     final processes = state.processes;
     final results = await Future.wait(
       processes.map((p) async {
@@ -294,6 +295,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
         return (healthy: healthy, installed: installed, pid: pid);
       }),
     );
+    if (_disposed || !ref.mounted) return;
 
     final updated = <ManagedProcess>[];
     for (var i = 0; i < processes.length; i++) {
@@ -315,6 +317,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
 
   /// Start a process.
   Future<void> start(String name) async {
+    if (_disposed || !ref.mounted) return;
     if (state.get(name) == null) return;
 
     final binary = _binaryName(name);
@@ -331,6 +334,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
       );
       return;
     }
+    if (_disposed || !ref.mounted) return;
 
     _updateProcess(
       name,
@@ -344,6 +348,10 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
         args,
         environment: _env(name),
       );
+      if (_disposed || !ref.mounted) {
+        _killProcess(process, force: true);
+        return;
+      }
       // Guard: if configure() ran while we were starting, the process
       // is no longer in our managed set — kill it to prevent orphans.
       if (state.get(name) == null) {
@@ -375,12 +383,14 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
       var healthy = false;
       for (var i = 0; i < 30; i++) {
         await Future.delayed(const Duration(milliseconds: 500));
+        if (_disposed || !ref.mounted) return;
         // Bail if stop() was called during startup.
         if (state.get(name)?.state != ProcessState.starting) break;
         if (await _isHealthy(name)) {
           healthy = true;
           break;
         }
+        if (_disposed || !ref.mounted) return;
       }
 
       // Re-check: process may have been removed or stopped during the loop.
@@ -409,6 +419,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
 
       // Handle unexpected exit.
       process.exitCode.then((code) {
+        if (_disposed || !ref.mounted) return;
         final currentState = state.get(name)?.state;
         if (currentState == ProcessState.running ||
             currentState == ProcessState.starting) {
@@ -442,6 +453,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
   ///          is the only option and there's nothing to wait for.
   /// Phase 2: If still alive after 5s, force kill the entire process tree.
   Future<void> stop(String name) async {
+    if (_disposed || !ref.mounted) return;
     if (state.get(name) == null) return;
 
     _updateProcess(name, (p) => p.copyWith(state: ProcessState.stopping));
@@ -475,6 +487,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
       }
       _handles.remove(name);
     } else {
+      if (_disposed || !ref.mounted) return;
       final currentPid = state.get(name)?.pid;
       if (currentPid != null) {
         // Process we detected but didn't start — kill by PID tree.
@@ -494,15 +507,19 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
 
   /// Restart a process.
   Future<void> restart(String name) async {
+    if (_disposed || !ref.mounted) return;
     await stop(name);
     await Future.delayed(const Duration(milliseconds: 500));
+    if (_disposed || !ref.mounted) return;
     await start(name);
   }
 
   /// Stop all managed processes (including detected ones without handles).
   /// Also stops error-state processes that may still have live OS handles/PIDs.
   Future<void> stopAll() async {
+    if (_disposed || !ref.mounted) return;
     for (final p in state.processes.toList()) {
+      if (_disposed || !ref.mounted) return;
       if (p.state == ProcessState.running ||
           p.state == ProcessState.starting ||
           p.state == ProcessState.error) {
@@ -513,8 +530,11 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
 
   /// Start all configured processes.
   Future<void> startAll() async {
+    if (_disposed || !ref.mounted) return;
     for (final p in state.processes) {
+      if (_disposed || !ref.mounted) return;
       if (p.state == ProcessState.stopped && await isInstalled(p.name)) {
+        if (_disposed || !ref.mounted) return;
         await start(p.name);
       }
     }
@@ -527,6 +547,7 @@ class ProcessManagerNotifier extends _$ProcessManagerNotifier {
     String name,
     ManagedProcess Function(ManagedProcess) updater,
   ) {
+    if (_disposed || !ref.mounted) return;
     state = state.copyWith(
       processes: [
         for (final p in state.processes)

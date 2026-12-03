@@ -706,6 +706,36 @@ void main() {
         await Future<void>.delayed(Duration.zero);
       },
     );
+
+    test(
+      'disposing container during in-flight detectRunning does not throw',
+      () async {
+        final container = ProviderContainer();
+        final notifier = container.read(processManagerProvider.notifier);
+
+        final pendingHealthResponse = Completer<http.Response>();
+        notifier.setRunner(const _NoopProcessRunner());
+        notifier.setHealthPollInterval(const Duration(hours: 1));
+        notifier.setHttpClient(
+          MockClient((req) {
+            if (req.url.path == '/_local/api/traces' &&
+                req.url.queryParameters['limit'] == '1') {
+              return pendingHealthResponse.future;
+            }
+            return Future.value(http.Response('Not found', 404));
+          }),
+        );
+
+        notifier.configure(providerNames: []);
+        final inFlightDetect = notifier.detectRunning();
+        await Future<void>.delayed(Duration.zero);
+
+        container.dispose();
+        pendingHealthResponse.complete(http.Response('{"spans":[]}', 200));
+        await inFlightDetect;
+        await Future<void>.delayed(Duration.zero);
+      },
+    );
   });
 }
 
